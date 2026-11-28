@@ -1,7 +1,7 @@
 {
-  "name": "House Control — 3D Smart Home",
+  "name": "House Control — 3D Smart Home & Cameras",
   "short_name": "House Control",
-  "description": "Interactive 3D Smart Home Control Panel, Floor Plan Editor, and Govee / Home Assistant / Hue Bridge",
+  "description": "Interactive 3D Smart Home Control Panel, Local OpenIPC Security Cameras, 24/7 NVR Timeline, and Alerts",
   "start_url": "./",
   "display": "standalone",
   "orientation": "any",
@@ -16,6 +16,11 @@
     }
   ],
   "shortcuts": [
+    {
+      "name": "Security Cameras",
+      "short_name": "Cameras",
+      "url": "./?mode=cameras"
+    },
     {
       "name": "3D Control Panel",
       "short_name": "Control",

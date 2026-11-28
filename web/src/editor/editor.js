@@ -17,9 +17,12 @@ const sv = (tag, attrs = {}, ...kids) => {
   return el;
 };
 
-const KEYS = { room: 'rooms', light: 'lights', ac: 'acs', furniture: 'furniture', opening: 'openings', scene: 'scenes' };
-const TITLES = { room: 'Rooms', light: 'Lights', ac: 'Air conditioners', furniture: 'Furniture', opening: 'Doors & windows', scene: 'Scenes' };
-const FLOOR_FILL = { oak: '#4a3d2e', walnut: '#3c2f28', tile: '#39424b', stone: '#30353c', rug: '#3d4b66' };
+const KEYS = { room: 'rooms', light: 'lights', ac: 'acs', camera: 'cameras', furniture: 'furniture', opening: 'openings', scene: 'scenes' };
+const TITLES = { room: 'Rooms', light: 'Lights', ac: 'Air conditioners', camera: 'Security cameras', furniture: 'Furniture', opening: 'Doors & windows', scene: 'Scenes' };
+const FLOOR_FILL = {
+  oak: '#4a3d2e', walnut: '#3c2f28', tile: '#39424b', stone: '#30353c', rug: '#3d4b66',
+  patio: '#4b525c', deck: '#5a402b', grass: '#2d4a2c',
+};
 const WALLS = ['north', 'east', 'south', 'west'];
 const SCENE_ICONS = ['sun', 'sofa', 'film', 'moon', 'door', 'table', 'bed', 'tv', 'sparkles'];
 const REGIONS = [
@@ -61,6 +64,12 @@ const FURNITURE_LABELS = {
   chimney: 'Chimney / fireplace',
   washer: 'Washer / dryer',
   slidingGlassDoor: 'Sliding glass door',
+  car: 'Car / SUV (Garage)',
+  workbench: 'Garage tool workbench',
+  christmasTree: 'Christmas tree (interactive)',
+  gamingDesk: 'Dual-monitor gaming desk',
+  curtains: 'Window curtains / drapes',
+  wallArt: 'Framed wall art',
 };
 
 const round = (v, step = 0.05) => Math.round(v / step) * step;
@@ -102,7 +111,7 @@ function topLeftAnchor(item) {
 }
 
 function setFurnitureFootprint(item, newW, newD) {
-  const minD = item.type === 'slidingGlassDoor' ? 0.08 : 0.25;
+  const minD = ['slidingGlassDoor', 'curtains', 'wallArt'].includes(item.type) ? 0.06 : 0.25;
   const w = fix(clamp(newW, 0.25, 10));
   const d = fix(clamp(newD, minD, 10));
   if (item.type === 'rug') {
@@ -122,7 +131,7 @@ function setFurnitureFootprint(item, newW, newD) {
 }
 
 function resizeFurnitureOneSide(item, nextW, nextD, fixedAnchor = null) {
-  const minD = item.type === 'slidingGlassDoor' ? 0.08 : 0.25;
+  const minD = ['slidingGlassDoor', 'curtains', 'wallArt'].includes(item.type) ? 0.06 : 0.25;
   const w = fix(clamp(nextW, 0.25, 10));
   const d = fix(clamp(nextD, minD, 10));
   const [ax, az] = fixedAnchor || topLeftAnchor(item);
@@ -636,6 +645,21 @@ export async function bootEditor(root) {
               renderPlan();
               render3DEditBar();
             }
+          } else if (t.kind === 'camera') {
+            const idx = (doc.cameras || []).findIndex((c) => c.id === t.id || c.cameraId === t.cameraId);
+            const item = doc.cameras?.[idx];
+            if (!item || item.locked) return;
+            if (!committed && !lastSnapshotKey) snapshot(`3d-cam-${idx}`);
+            item.pos = [fix(nx), fix(nz)];
+            const rm = roomAt(item.pos);
+            if (rm) item.room = rm.id;
+            if (committed) {
+              lastSnapshotKey = null;
+              touch();
+            } else {
+              dirty = true;
+              renderPlan();
+            }
           }
         },
       });
@@ -656,6 +680,7 @@ export async function bootEditor(root) {
     if (kind === 'room') return [item.name || item.id, `${fix(item.rect[2])} × ${fix(item.rect[3])} m`];
     if (kind === 'light') return [item.name || item.id, `${roomName(item.room)} · ${item.type}${item.disabled ? ' · disabled' : ''}`];
     if (kind === 'ac') return [item.name || item.id, `${roomName(item.room)} · ${item.wall} wall`];
+    if (kind === 'camera') return [item.name || item.id, `${roomName(item.room)} · ${item.cameraId || 'Unlinked'}`];
     if (kind === 'furniture') {
       const [w, d] = footprint(item);
       const title = item.name || FURNITURE_LABELS[item.type] || item.type;
@@ -672,7 +697,7 @@ export async function bootEditor(root) {
   function renderItemRow(kind, item, index) {
     const [name, sub] = rowLabel(kind, item);
     const active = sel.kind === kind && sel.index === index;
-    const canLock = ['room', 'light', 'ac', 'furniture', 'opening'].includes(kind);
+    const canLock = ['room', 'light', 'ac', 'camera', 'furniture', 'opening'].includes(kind);
     const isLight = kind === 'light';
     return h(`div.row${active ? '.active' : ''}${item.disabled ? '.is-disabled' : ''}${item.locked ? '.is-locked' : ''}`, {
       role: 'button',
@@ -848,6 +873,19 @@ export async function bootEditor(root) {
     } else if (kind === 'ac') {
       if (!room) return toast('Add a room first', true);
       list.push({ id: uniqueId(`${room.id}.ac`), name: `${room.name} AC`, room: room.id, wall: 'north', pos: [center[0], room.rect[1]], y: 2.2 });
+    } else if (kind === 'camera') {
+      if (!room) return toast('Add a room first', true);
+      const bootCams = window.__HOUSE_BOOT__?.cameras?.cameras || [];
+      const firstUnplaced = bootCams.find((bc) => !list.some((x) => x.cameraId === bc.id)) || bootCams[0];
+      list.push({
+        id: uniqueId('cam'),
+        name: firstUnplaced?.name || 'Security Camera',
+        cameraId: firstUnplaced?.id || '',
+        room: room.id,
+        pos: center,
+        y: 2.35,
+        rot: 0,
+      });
     } else if (kind === 'furniture') {
       const next = { type: 'sofa', pos: center, rot: 0 };
       if (customGroup) next.group = customGroup;
@@ -942,6 +980,18 @@ export async function bootEditor(root) {
       kids.push(g);
     });
 
+    (doc.cameras || []).forEach((c, i) => {
+      if (!Array.isArray(c.pos)) return;
+      kids.push(sv('g', {
+        class: `p-cam${isSel('camera', i) ? ' sel' : ''}${c.locked ? ' locked' : ''}`,
+        'data-kind': 'camera', 'data-index': i,
+        transform: `translate(${c.pos[0]} ${c.pos[1]}) rotate(${-(c.rot || 0)})`,
+      },
+        sv('path', { d: 'M0 0 L-0.55 1.1 A0.9 0.9 0 0 0 0.55 1.1 Z', class: 'cam-fov' }),
+        sv('rect', { x: -0.14, y: -0.14, width: 0.28, height: 0.28, rx: 0.08 }),
+        sv('circle', { cx: 0, cy: 0.09, r: 0.055, class: 'cam-lens' })));
+    });
+
     const selectedGroup = sel.kind === 'furniture' && doc.furniture[sel.index]?.group ? doc.furniture[sel.index].group : null;
 
     doc.furniture.forEach((f, i) => {
@@ -1012,6 +1062,18 @@ export async function bootEditor(root) {
         g.append(sv('circle', { r: 0.34, class: 'halo' }), sv('circle', { r: l.type === 'table' ? 0.13 : 0.19 }));
       }
       kids.push(g);
+    });
+
+    (doc.cameras || []).forEach((c, i) => {
+      if (!Array.isArray(c.pos)) return;
+      kids.push(sv('g', {
+        class: `p-cam${isSel('camera', i) ? ' sel' : ''}${c.locked ? ' locked' : ''}`,
+        'data-kind': 'camera', 'data-index': i,
+        transform: `translate(${c.pos[0]} ${c.pos[1]}) rotate(${-(c.rot || 0)})`,
+      },
+        sv('path', { d: 'M0 0 L-0.55 1.1 A0.9 0.9 0 0 0 0.55 1.1 Z', class: 'cam-fov' }),
+        sv('rect', { x: -0.14, y: -0.14, width: 0.28, height: 0.28, rx: 0.08 }),
+        sv('circle', { cx: 0, cy: 0.09, r: 0.055, class: 'cam-lens' })));
     });
 
     // Smart alignment guides & distance rulers
@@ -1825,7 +1887,10 @@ export async function bootEditor(root) {
                 touch();
               },
             }))),
-          h('p.note', 'Customizes the 3D interior wall paint facing this room.')),
+          h('div.checks',
+            bind('Keep walls full height (upper cabinets / garage)', h('input', { type: 'checkbox' }), { ...prop(item, 'fullWalls', false), event: 'change' }),
+            bind('Outdoor zone (patio / deck / yard — no outer walls)', h('input', { type: 'checkbox' }), { ...prop(item, 'outdoor', false), event: 'change' })),
+          h('p.note', 'Customizes interior wall paint, full-height walls behind cabinets, or wall-less outdoor spaces.')),
         section('Position & size, m',
           row(bind('X', number(0.1), { ...at(item, 'rect', 0), parse: parseNum }), bind('Z', number(0.1), { ...at(item, 'rect', 1), parse: parseNum })),
           row(bind('Width', number(0.1), { ...at(item, 'rect', 2), parse: parseNum }), bind('Depth', number(0.1), { ...at(item, 'rect', 3), parse: parseNum })),
@@ -2011,7 +2076,7 @@ export async function bootEditor(root) {
               parse: parseNum,
             })
           ),
-          ['plant', 'wardrobe', 'bookshelf', 'chimney', 'slidingGlassDoor'].includes(item.type)
+          ['plant', 'wardrobe', 'bookshelf', 'chimney', 'slidingGlassDoor', 'christmasTree', 'curtains', 'wallArt'].includes(item.type)
             ? bind('Height, m', number(0.05), { ...optional(item, 'height'), parse: optNum })
             : null,
           h('p.note', 'Changing Width or Length anchors the top-left corner (marked with a small dot on the 2D plan) and resizes from one side only.')),
@@ -2041,19 +2106,36 @@ export async function bootEditor(root) {
             }))
           ),
           h('p.note', 'Pick any material swatch or custom color to tint the 3D furniture model and 2D floor plan footprint.')));
+    } else if (kind === 'camera') {
+      head(item.name || item.id, `id: ${item.id}`);
+      const bootCams = window.__HOUSE_BOOT__?.cameras?.cameras || [];
+      const camOptions = [['', 'Unlinked'], ...bootCams.map((bc) => [bc.id, `${bc.name} (${bc.room || bc.ip})`])];
+      nodes.push(
+        lockBanner(item, 'Camera'),
+        section('3D Security Camera Pin',
+          bind('Name', text(), prop(item, 'name', '')),
+          row(
+            bind('Linked Live Camera', choice(camOptions), { ...prop(item, 'cameraId', ''), event: 'change' }),
+            bind('Room', choice(doc.rooms.map((r) => [r.id, r.name || r.id])), { ...prop(item, 'room'), event: 'change' }),
+          )),
+        section('Position & Aim, m',
+          row(bind('X', number(), { ...at(item, 'pos', 0), parse: parseNum }), bind('Z', number(), { ...at(item, 'pos', 1), parse: parseNum })),
+          row(bind('Height, m', number(0.1), { ...prop(item, 'y', 2.35), parse: parseNum }),
+            bind('Facing Angle, °', number(15), { ...prop(item, 'rot', 0), parse: parseNum })),
+          h('p.note', 'Tap this camera directly in the 3D house to pop up a live video stream!')));
     } else if (kind === 'opening') {
       head(item.type || 'door', 'A gap or a window in a wall');
       nodes.push(
         lockBanner(item, 'Opening'),
         section('Opening',
-          bind('Type', choice([['door', 'Door'], ['open', 'Open passage'], ['window', 'Window']]), { ...prop(item, 'type', 'door'), event: 'change' }),
+          bind('Type', choice([['door', 'Door'], ['garageDoor', 'Garage door (roll-up)'], ['open', 'Open passage'], ['window', 'Window']]), { ...prop(item, 'type', 'door'), event: 'change' }),
           row(bind('From X', number(), { ...at(item, 'from', 0), parse: parseNum }), bind('From Z', number(), { ...at(item, 'from', 1), parse: parseNum })),
           row(bind('To X', number(), { ...at(item, 'to', 0), parse: parseNum }), bind('To Z', number(), { ...at(item, 'to', 1), parse: parseNum })),
           item.type === 'window'
             ? row(bind('Sill, m', number(), { ...prop(item, 'sill', 0.85), parse: parseNum }),
                 bind('Head, m', number(), { ...prop(item, 'head', 2.1), parse: parseNum }))
-            : item.type === 'door'
-              ? bind('Head, m (header wall starts above this height)', number(0.05), { ...prop(item, 'head', 2.05), parse: parseNum })
+            : (item.type === 'door' || item.type === 'garageDoor')
+              ? bind('Head, m (header wall starts above this height)', number(0.05), { ...prop(item, 'head', item.type === 'garageDoor' ? 2.2 : 2.05), parse: parseNum })
               : null,
           h('p.note', 'Both points must lie on the same wall line (same X or same Z). Windows only show on the far walls; the walls facing the camera are cut away.')));
     } else if (kind === 'scene') {

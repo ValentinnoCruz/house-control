@@ -1,5 +1,5 @@
-// Network-first Service Worker for House Control PWA
-const CACHE_NAME = 'house-control-pwa-v1';
+// Network-first Service Worker for House Control PWA + Security Camera Alerts
+const CACHE_NAME = 'house-control-pwa-v2';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -10,6 +10,22 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification?.data?.url || './?mode=cameras&tab=events';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const c of clients) {
+        if ('focus' in c) {
+          c.navigate?.(targetUrl).catch?.(() => {});
+          return c.focus();
+        }
+      }
+      return self.clients.openWindow(targetUrl);
+    })
   );
 });
 

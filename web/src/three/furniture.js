@@ -710,6 +710,223 @@ const builders = {
       at(box(0.016, 0.28, 0.025, handle, { r: 0.006 }), 0.045, 0.76, 0.35),
     );
   },
+
+  car({ width = 1.85, depth = 4.35, color = '#334155' }) {
+    const w = width;
+    const d = depth;
+    const paint = mat(color || '#334155', { rough: 0.28, metal: 0.55 });
+    const cabinGlass = new THREE.MeshStandardMaterial({
+      color: '#1e293b', roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.78,
+    });
+    const tireMat = mat('#141619', { rough: 0.88 });
+    const rimMat = mat('#cbd5e1', { rough: 0.25, metal: 0.85 });
+    const headMat = new THREE.MeshStandardMaterial({
+      color: '#fef9c3', emissive: '#fef08a', emissiveIntensity: 0.25, roughness: 0.2,
+    });
+    const tailMat = new THREE.MeshStandardMaterial({
+      color: '#991b1b', emissive: '#ef4444', emissiveIntensity: 0.2, roughness: 0.25,
+    });
+    const headLight = new THREE.PointLight('#fef9c3', 0, 5.5, 1.4);
+    headLight.position.set(0, 0.56, d / 2 + 0.35);
+
+    const wheels = [];
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const wg = new THREE.Group();
+        const tire = cyl(0.32, 0.32, 0.22, tireMat, 22);
+        tire.rotation.z = Math.PI / 2;
+        const rim = cyl(0.18, 0.18, 0.235, rimMat, 16);
+        rim.rotation.z = Math.PI / 2;
+        wg.add(tire, rim);
+        wg.position.set(sx * (w / 2 - 0.11), 0.32, sz * (d * 0.31));
+        wheels.push(wg);
+      }
+    }
+
+    const g = group(
+      // Lower sculpted chassis + bumper skirts
+      at(box(w, 0.48, d, paint, { r: 0.12 }), 0, 0.24, 0),
+      // Upper cabin + wraparound tinted glass
+      at(box(w * 0.82, 0.46, d * 0.48, cabinGlass, { r: 0.1 }), 0, 0.7, -d * 0.04),
+      at(box(w * 0.76, 0.06, d * 0.44, paint, { r: 0.04 }), 0, 1.13, -d * 0.04),
+      ...wheels,
+      // Front headlights (+z) & rear taillights (-z)
+      at(box(0.32, 0.12, 0.06, headMat, { r: 0.02 }), -w * 0.32, 0.52, d / 2 - 0.01),
+      at(box(0.32, 0.12, 0.06, headMat, { r: 0.02 }), w * 0.32, 0.52, d / 2 - 0.01),
+      at(box(0.34, 0.1, 0.06, tailMat, { r: 0.02 }), -w * 0.32, 0.56, -d / 2 + 0.01),
+      at(box(0.34, 0.1, 0.06, tailMat, { r: 0.02 }), w * 0.32, 0.56, -d / 2 + 0.01),
+      headLight,
+    );
+    g.userData.interactiveProp = {
+      kind: 'car',
+      label: 'Garage Vehicle Headlights',
+      active: false,
+      headMat,
+      tailMat,
+      light: headLight,
+    };
+    return g;
+  },
+
+  workbench({ width = 1.8, depth = 0.65, color = '#b91c1c' }) {
+    const chestMat = mat(color || '#b91c1c', { rough: 0.45, metal: 0.35 });
+    const steelMat = mat('#272b33', { rough: 0.5, metal: 0.7 });
+    const woodTop = mat('#b68652', { rough: 0.55 });
+    const pullMat = mat('#d1d5db', { rough: 0.25, metal: 0.85 });
+    const g = group(
+      ...legs(width, depth, 0.88, steelMat, 0.06, 0.028),
+      // Thick butcher-block worktop
+      at(box(width, 0.055, depth, woodTop, { r: 0.01 }), 0, 0.88, 0),
+      // Under-bench rolling red tool chest
+      at(box(width * 0.68, 0.66, depth - 0.08, chestMat, { r: 0.015 }), -width * 0.12, 0.12, 0),
+      // Pegboard backsplash
+      at(box(width - 0.06, 0.62, 0.025, steelMat, { r: 0.005 }), 0, 0.935, -depth / 2 + 0.02),
+    );
+    for (let i = 0; i < 4; i++) {
+      const py = 0.2 + i * 0.14;
+      g.add(
+        at(box(width * 0.6, 0.014, 0.02, pullMat, { r: 0.004 }), -width * 0.12, py, (depth - 0.08) / 2 + 0.006),
+      );
+    }
+    return g;
+  },
+
+  christmasTree({ width = 1.1, height = 2.0, color = '#1e5b3a' }) {
+    const h = Math.max(1.2, height);
+    const pineMat = mat(color || '#1e5b3a', { rough: 0.9 });
+    const skirtMat = mat('#b91c1c', { rough: 0.95 });
+    const trunkMat = mat('#4b3621', { rough: 0.9 });
+    const starMat = new THREE.MeshStandardMaterial({
+      color: '#fde047', emissive: '#facc15', emissiveIntensity: 1.35, roughness: 0.2, metalness: 0.5,
+    });
+    const treeLight = new THREE.PointLight('#fbbf24', 1.1, 3.5, 1.6);
+    treeLight.position.set(0, h * 0.55, 0.25);
+
+    const g = group(
+      at(cyl(width * 0.42, width * 0.46, 0.025, skirtMat, 24), 0, 0, 0),
+      at(cyl(0.08, 0.1, h * 0.24, trunkMat, 12), 0, 0, 0),
+      treeLight,
+    );
+
+    const tiers = 4;
+    for (let i = 0; i < tiers; i++) {
+      const t = i / (tiers - 1);
+      const r = (width / 2) * (1 - t * 0.62);
+      const coneH = h * (0.36 - t * 0.05);
+      const yBase = h * (0.14 + i * 0.18);
+      const tier = new THREE.Mesh(new THREE.ConeGeometry(r, coneH, 16), pineMat);
+      tier.position.set(0, yBase + coneH / 2, 0);
+      g.add(tier);
+    }
+
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), starMat);
+    star.position.set(0, h + 0.02, 0);
+    g.add(star);
+
+    const bulbPalette = ['#ef4444', '#38bdf8', '#facc15', '#a855f7', '#22c55e', '#f97316'];
+    const bulbMats = [];
+    const rand = rng(Math.round(width * 100 + h * 37));
+    for (let i = 0; i < 18; i++) {
+      const frac = 0.2 + (i / 18) * 0.68;
+      const r = (width / 2) * (1 - frac * 0.78) * 0.92;
+      const a = i * 2.39996;
+      const c = bulbPalette[i % bulbPalette.length];
+      const bm = new THREE.MeshStandardMaterial({
+        color: c, emissive: c, emissiveIntensity: 1.35, roughness: 0.2,
+      });
+      bulbMats.push({ mat: bm, phase: rand() * Math.PI * 2 });
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), bm);
+      orb.position.set(Math.cos(a) * r, h * frac + 0.06, Math.sin(a) * r);
+      g.add(orb);
+    }
+
+    g.userData.interactiveProp = {
+      kind: 'xmasTree',
+      label: 'Christmas Tree Lights',
+      active: true,
+      starMat,
+      bulbMats,
+      light: treeLight,
+    };
+    return g;
+  },
+
+  gamingDesk({ width = 1.6, depth = 0.72, color = '#272a33' }) {
+    const deskMat = mat(color || '#272a33', { rough: 0.45 });
+    const steel = mat(BLACK, { rough: 0.45, metal: 0.6 });
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: '#090d16', emissive: '#38bdf8', emissiveIntensity: 0.95, roughness: 0.2,
+    });
+    const rgbMat = new THREE.MeshStandardMaterial({
+      color: '#a855f7', emissive: '#8b5cff', emissiveIntensity: 1.4, roughness: 0.2,
+    });
+    const ch = chair('#1f232c');
+    ch.position.z = 0.56;
+    ch.rotation.y = Math.PI;
+
+    const mLeft = at(box(0.56, 0.33, 0.025, mat(BLACK), { r: 0.008 }), -0.31, 0.86, -depth * 0.22);
+    mLeft.rotation.y = 0.22;
+    const sLeft = at(box(0.52, 0.29, 0.008, screenMat, { r: 0 }), -0.307, 0.88, -depth * 0.22 + 0.015);
+    sLeft.rotation.y = 0.22;
+
+    const mRight = at(box(0.56, 0.33, 0.025, mat(BLACK), { r: 0.008 }), 0.27, 0.86, -depth * 0.22);
+    mRight.rotation.y = -0.18;
+    const sRight = at(box(0.52, 0.29, 0.008, screenMat, { r: 0 }), 0.268, 0.88, -depth * 0.22 + 0.015);
+    sRight.rotation.y = -0.18;
+
+    const deskLight = new THREE.PointLight('#8b5cff', 0.9, 2.8, 1.8);
+    deskLight.position.set(0, 0.95, 0.05);
+
+    const g = group(
+      at(box(width, 0.04, depth, deskMat, { r: 0.012 }), 0, 0.72, 0),
+      ...legs(width, depth, 0.72, steel, 0.06, 0.022),
+      // Keyboard + RGB mouse pad
+      at(box(0.74, 0.006, 0.32, mat('#15171e', { rough: 0.9 }), { r: 0.004 }), -0.05, 0.76, 0.14),
+      at(box(0.36, 0.014, 0.13, rgbMat, { r: 0.004 }), -0.05, 0.766, 0.12),
+      // PC Tower with vertical RGB bar
+      at(box(0.22, 0.44, 0.42, steel, { r: 0.015 }), width / 2 - 0.18, 0.76, -0.05),
+      at(box(0.018, 0.36, 0.018, rgbMat, { r: 0.004 }), width / 2 - 0.075, 0.8, 0.155),
+      mLeft, sLeft, mRight, sRight,
+      deskLight,
+      ch,
+    );
+    g.userData.interactiveProp = {
+      kind: 'gamingDesk',
+      label: 'Gaming PC & RGB',
+      active: true,
+      screenMat,
+      rgbMat,
+      light: deskLight,
+    };
+    return g;
+  },
+
+  curtains({ width = 1.8, depth = 0.16, height = 2.4, color = '#d6d2c8' }) {
+    const drapeMat = mat(color || '#d6d2c8', { rough: 0.95 });
+    const rodMat = mat(BLACK, { rough: 0.35, metal: 0.7 });
+    const panelW = Math.min(0.45, width * 0.24);
+    return group(
+      // Curtain rod across top
+      at(cyl(0.014, 0.014, width + 0.14, rodMat, 12), 0, height - 0.04, 0),
+      // Left & right drape panels
+      at(box(panelW, height - 0.08, Math.max(0.06, depth * 0.65), drapeMat, { r: 0.02 }), -width / 2 + panelW / 2, 0.04, 0),
+      at(box(panelW, height - 0.08, Math.max(0.06, depth * 0.65), drapeMat, { r: 0.02 }), width / 2 - panelW / 2, 0.04, 0),
+    );
+  },
+
+  wallArt({ width = 1.0, depth = 0.08, height = 0.75, color = '#262b36' }) {
+    const frameMat = mat(color || '#262b36', { rough: 0.45 });
+    const matteMat = mat('#f3f1ec', { rough: 0.9 });
+    const accent1 = mat('#3b82f6', { rough: 0.8 });
+    const accent2 = mat('#d97706', { rough: 0.8 });
+    const yBase = 1.2;
+    return group(
+      at(box(width, height, Math.max(0.03, depth * 0.5), frameMat, { r: 0.008 }), 0, yBase, 0),
+      at(box(width - 0.08, height - 0.08, 0.015, matteMat, { r: 0 }), 0, yBase + 0.04, Math.max(0.03, depth * 0.5) * 0.4),
+      at(box((width - 0.2) * 0.45, (height - 0.2) * 0.65, 0.018, accent1, { r: 0.004 }), -width * 0.16, yBase + 0.14, Math.max(0.03, depth * 0.5) * 0.48),
+      at(box((width - 0.2) * 0.45, (height - 0.2) * 0.45, 0.018, accent2, { r: 0.004 }), width * 0.16, yBase + 0.22, Math.max(0.03, depth * 0.5) * 0.48),
+    );
+  },
 };
 
 export const FURNITURE_TYPES = Object.keys(builders);
@@ -751,6 +968,12 @@ export function baseFootprint(item) {
     case 'coffeeBar': return [w || 1.2, 0.42];
     case 'pantry': return [w || 0.7, 0.68];
     case 'slidingGlassDoor': return [w || 2.0, item.depth || 0.14];
+    case 'car': return [w || 1.85, item.depth || 4.35];
+    case 'workbench': return [w || 1.8, item.depth || 0.65];
+    case 'christmasTree': return [w || 1.1, item.depth || 1.1];
+    case 'gamingDesk': return [w || 1.6, item.depth || 0.72];
+    case 'curtains': return [w || 1.8, item.depth || 0.16];
+    case 'wallArt': return [w || 1.0, item.depth || 0.08];
     default: return [0.6, 0.6];
   }
 }
@@ -814,6 +1037,18 @@ export function buildFurniture(items) {
     } else if (p.kind === 'water') {
       p.waterMat.emissiveIntensity = p.active ? 0.75 : 0.25;
       if (p.streamMesh) p.streamMesh.visible = p.active;
+    } else if (p.kind === 'car') {
+      p.headMat.emissiveIntensity = p.active ? 2.2 : 0.25;
+      p.tailMat.emissiveIntensity = p.active ? 1.5 : 0.2;
+      p.light.intensity = p.active ? 2.4 : 0;
+    } else if (p.kind === 'xmasTree') {
+      p.starMat.emissiveIntensity = p.active ? 1.35 : 0.1;
+      p.light.intensity = p.active ? 1.1 : 0;
+      p.bulbMats.forEach((b) => { b.mat.emissiveIntensity = p.active ? 1.35 : 0.08; });
+    } else if (p.kind === 'gamingDesk') {
+      p.screenMat.emissiveIntensity = p.active ? 0.95 : 0.08;
+      p.rgbMat.emissiveIntensity = p.active ? 1.4 : 0.08;
+      p.light.intensity = p.active ? 0.9 : 0;
     }
     return { label: p.label, active: p.active };
   };
@@ -856,6 +1091,15 @@ export function buildFurniture(items) {
           p.streamMesh.scale.x = 0.9 + 0.15 * Math.sin(elapsed * 14);
           p.streamMesh.scale.z = 0.9 + 0.15 * Math.cos(elapsed * 14);
         }
+      } else if (p.kind === 'xmasTree') {
+        p.bulbMats.forEach((b) => {
+          b.mat.emissiveIntensity = 0.75 + 0.8 * Math.abs(Math.sin(elapsed * 2.6 + b.phase));
+        });
+        p.light.intensity = 0.9 + 0.3 * Math.sin(elapsed * 2.2);
+      } else if (p.kind === 'gamingDesk') {
+        const hue = (elapsed * 0.06 + idx * 0.15) % 1;
+        p.rgbMat.emissive.setHSL(hue, 0.85, 0.52);
+        p.light.color.setHSL(hue, 0.85, 0.55);
       }
     }
     return anyAnimating;

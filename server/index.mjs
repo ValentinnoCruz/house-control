@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
+import { CameraService } from './cameras.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -39,6 +40,8 @@ const FILES = {
   tuya: path.join(DATA_DIR, 'tuya.json'),
   schedules: path.join(DATA_DIR, 'schedules.json'),
   modes: path.join(DATA_DIR, 'modes.json'),
+  cameraRules: path.join(DATA_DIR, 'camera-rules.json'),
+  energyHistory: path.join(DATA_DIR, 'energy-history.json'),
   log: path.join(DATA_DIR, 'events.log'),
 };
 
@@ -864,6 +867,228 @@ const govee = new GoveeService((goveeDeviceId, lightState) => {
     broadcastSSE('incoming', { fn: 'applyRemote', args: [{ lights: lightsUpdate }] });
   }
 });
+
+// Local NVR, WebRTC/MSE/MJPEG Streaming Proxy & OpenIPC Camera Controller
+const cameras = new CameraService({
+  dataDir: DATA_DIR,
+  port: PORT,
+  logEvent,
+  broadcastSSE,
+  getLanIp: () => primaryLanIp(),
+  getLightsSummary: () => {
+    const plan = plans.currentPlanObject();
+    const list = (plan.lights || []).filter((l) => !l.disabled);
+    const links = activeLinks();
+    let on = 0;
+    for (const l of list) {
+      const link = links.get(l.id);
+      if (link?.service === 'govee' && govee.states.get(link.id)?.on) on++;
+    }
+    return { total: list.length, on };
+  },
+  onAlarmLightFlash: async (cam) => {
+    try {
+      const plan = plans.currentPlanObject();
+      const targets = (plan.lights || []).filter((l) => !l.disabled && l.capabilities?.includes('color'));
+      for (let i = 0; i < 3; i++) {
+        const patch = { on: true, brightness: 1, color: i % 2 === 0 ? '#ff2020' : '#ffffff' };
+        for (const l of targets) {
+          await handleBridgeMessage({ type: 'command', kind: 'light', id: l.id, patch, state: patch }).catch(() => {});
+        }
+        await new Promise((r) => setTimeout(r, 450));
+      }
+      logEvent(`Alarm light flash triggered by ${cam.name}`, 'camera');
+    } catch { /* ignore */ }
+  },
+  onMotionEvent: (cam, evt) => cameraRules.handleEvent(cam, evt),
+});
+
+// ---------------------------------------------------------------------------
+// Camera Motion -> Govee Light Automation Rules + 7-Day Energy History Logger
+// ---------------------------------------------------------------------------
+class CameraRuleEngine {
+  constructor() {
+    this.rules = readJSON(FILES.cameraRules, []);
+    if (!Array.isArray(this.rules)) this.rules = [];
+    this.lastTriggeredAt = new Map();
+  }
+
+  save() {
+    writeJSON(FILES.cameraRules, this.rules);
+  }
+
+  listPayload() {
+    return { rules: this.rules };
+  }
+
+  upsert(entry = {}) {
+    const clean = {
+      id: entry.id || `camrule-${Date.now()}`,
+      name: String(entry.name || 'Camera Motion Light').trim(),
+      enabled: entry.enabled !== false,
+      cameraId: String(entry.cameraId || '*'),
+      detectKind: ['any', 'person', 'vehicle', 'pet', 'motion'].includes(entry.detectKind) ? entry.detectKind : 'any',
+      onlyAfterSunset: entry.onlyAfterSunset !== false,
+      action: ['scene', 'room_on', 'all_on', 'flash_cue'].includes(entry.action) ? entry.action : 'room_on',
+      targetId: String(entry.targetId || ''),
+      autoOffMinutes: Math.max(0, Math.min(120, Number(entry.autoOffMinutes) || 0)),
+      cooldownSec: Math.max(10, Math.min(3600, Number(entry.cooldownSec) || 60)),
+    };
+    const idx = this.rules.findIndex((r) => r.id === clean.id);
+    if (idx >= 0) this.rules[idx] = clean;
+    else this.rules.push(clean);
+    this.save();
+    return this.listPayload();
+  }
+
+  toggle(id) {
+    const r = this.rules.find((x) => x.id === id);
+    if (r) {
+      r.enabled = !r.enabled;
+      this.save();
+    }
+    return this.listPayload();
+  }
+
+  remove(id) {
+    this.rules = this.rules.filter((x) => x.id !== id);
+    this.save();
+    return this.listPayload();
+  }
+
+  async runRule(rule, camName = 'Camera') {
+    if (!rule) return { ok: false };
+    if (rule.action === 'flash_cue') {
+      const plan = plans.currentPlanObject();
+      const firstRgb = (plan.lights || []).find((l) => !l.disabled && l.capabilities?.includes('color'));
+      if (firstRgb) {
+        const prev = { on: false, brightness: 0.7 };
+        await handleBridgeMessage({ type: 'command', kind: 'light', id: firstRgb.id, patch: { on: true, brightness: 1, color: '#38bdf8' }, state: { on: true, brightness: 1, color: '#38bdf8' } }).catch(() => {});
+        broadcastSSE('incoming', { fn: 'applyRemote', args: [{ lights: { [firstRgb.id]: { on: true, brightness: 1, color: '#38bdf8' } } }] });
+        setTimeout(() => {
+          handleBridgeMessage({ type: 'command', kind: 'light', id: firstRgb.id, patch: prev, state: prev }).catch(() => {});
+          broadcastSSE('incoming', { fn: 'applyRemote', args: [{ lights: { [firstRgb.id]: prev } }] });
+        }, 1800);
+      }
+    } else {
+      await scheduler.executeSchedule({
+        name: `Camera Rule: ${rule.name} (${camName})`,
+        action: rule.action,
+        targetId: rule.targetId,
+      });
+      if (rule.autoOffMinutes > 0 && (rule.action === 'room_on' || rule.action === 'all_on')) {
+        const target = rule.action === 'room_on' && rule.targetId ? `room:${rule.targetId}` : 'all';
+        scheduler.startSleepTimer({ target, minutes: rule.autoOffMinutes, label: rule.name });
+      }
+    }
+    logEvent(`Camera automation "${rule.name}" ran on ${camName} alert`, 'camera');
+    return { ok: true };
+  }
+
+  async handleEvent(cam, evt) {
+    const now = Date.now();
+    const d = new Date(now);
+    const curMins = d.getHours() * 60 + d.getMinutes();
+    const sun = computeSunTimes(d);
+    const isDark = curMins >= sun.sunsetMins - 20 || curMins <= sun.sunriseMins + 15;
+
+    for (const rule of this.rules) {
+      if (!rule.enabled) continue;
+      if (rule.cameraId !== '*' && rule.cameraId !== cam.id) continue;
+      if (rule.detectKind !== 'any' && rule.detectKind !== evt.kind) continue;
+      if (rule.onlyAfterSunset && !isDark) continue;
+      const prevAt = this.lastTriggeredAt.get(rule.id) || 0;
+      if (now - prevAt < (rule.cooldownSec || 60) * 1000) continue;
+      this.lastTriggeredAt.set(rule.id, now);
+      await this.runRule(rule, cam.name);
+    }
+  }
+}
+
+const cameraRules = new CameraRuleEngine();
+
+function sampleEnergyHistory(elapsedMs = 300_000) {
+  try {
+    const plan = plans.currentPlanObject();
+    const lights = (plan.lights || []).filter((l) => !l.disabled);
+    const links = activeLinks();
+    const hours = elapsedMs / 3_600_000;
+    const byRoom = {};
+    let totalWh = 0;
+
+    for (const l of lights) {
+      const link = links.get(l.id);
+      const st = link?.service === 'govee' ? govee.states.get(link.id) : null;
+      if (st?.on) {
+        const maxW = Number(l.watts) || 10;
+        const bri = l.capabilities?.includes('brightness') ? Math.max(0.05, Math.min(1, Number(st.brightness ?? 1))) : 1;
+        const w = maxW * (0.15 + 0.85 * bri);
+        const wh = w * hours;
+        totalWh += wh;
+        const rm = l.room || 'other';
+        byRoom[rm] = Math.round(((byRoom[rm] || 0) + wh) * 100) / 100;
+      }
+    }
+
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const hist = readJSON(FILES.energyHistory, {});
+    const dayEntry = hist[today] || { wh: 0, byRoom: {} };
+    dayEntry.wh = Math.round((dayEntry.wh + totalWh) * 100) / 100;
+    for (const [rm, wh] of Object.entries(byRoom)) {
+      dayEntry.byRoom[rm] = Math.round(((dayEntry.byRoom[rm] || 0) + wh) * 100) / 100;
+    }
+    hist[today] = dayEntry;
+
+    // Keep last 14 days
+    const keys = Object.keys(hist).sort();
+    for (const oldKey of keys.slice(0, Math.max(0, keys.length - 14))) {
+      delete hist[oldKey];
+    }
+    writeJSON(FILES.energyHistory, hist);
+  } catch { /* ignore */ }
+}
+
+function getEnergyHistoryPayload() {
+  const hist = readJSON(FILES.energyHistory, {});
+  const days = [];
+  const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  let weekWh = 0;
+  const roomTotals = {};
+
+  for (let offset = 6; offset >= 0; offset--) {
+    const d = new Date(Date.now() - offset * 86_400_000);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const entry = hist[key] || { wh: 0, byRoom: {} };
+    const wh = Number(entry.wh) || 0;
+    weekWh += wh;
+    for (const [rm, rWh] of Object.entries(entry.byRoom || {})) {
+      roomTotals[rm] = (roomTotals[rm] || 0) + Number(rWh || 0);
+    }
+    days.push({
+      date: key,
+      label: offset === 0 ? 'Today' : weekday[d.getDay()],
+      wh: Math.round(wh * 10) / 10,
+      kwh: Math.round((wh / 1000) * 1000) / 1000,
+    });
+  }
+
+  return {
+    days,
+    todayKwh: days[days.length - 1]?.kwh || 0,
+    weekKwh: Math.round((weekWh / 1000) * 1000) / 1000,
+    roomTotals,
+  };
+}
+
+setInterval(() => sampleEnergyHistory(300_000), 300_000);
+
+for (const sig of ['SIGINT', 'SIGTERM', 'exit']) {
+  process.on(sig, () => {
+    cameras.shutdown();
+    if (sig !== 'exit') process.exit(0);
+  });
+}
 
 // Periodically poll linked Govee devices (every 15s)
 setInterval(() => {
@@ -1893,6 +2118,29 @@ async function handleBridgeMessage(msg) {
     case 'schedules.sunriseTest':
       return await scheduler.triggerSunriseStep(msg.progress ?? 0.7);
 
+    case 'cameraRules.list':
+      return cameraRules.listPayload();
+
+    case 'cameraRules.save':
+      return cameraRules.upsert(msg.rule || {});
+
+    case 'cameraRules.toggle':
+      return cameraRules.toggle(msg.id);
+
+    case 'cameraRules.delete':
+      return cameraRules.remove(msg.id);
+
+    case 'cameraRules.test': {
+      const r = cameraRules.rules.find((x) => x.id === msg.id) || msg.rule;
+      if (r) await cameraRules.runRule(r, 'Manual Test');
+      return { ok: true };
+    }
+
+    case 'energy.history': {
+      sampleEnergyHistory(0); // ensure today entry exists
+      return getEnergyHistoryPayload();
+    }
+
     case 'weather.sync': {
       const w = await fetchLocalWeather(Boolean(msg.force));
       return { weather: w, ...w };
@@ -1976,11 +2224,15 @@ async function handleBridgeMessage(msg) {
 
     case 'lan.info': {
       const ip = primaryLanIp();
+      const rem = cameras.getRemoteAccessInfo();
       return {
         ip,
-        panelUrl: `http://${ip}:5199/`,
-        mobileUrl: `http://${ip}:5199/?platform=ios`,
-        editorUrl: `http://${ip}:5199/?mode=editor`,
+        panelUrl: `http://${ip}:${PORT}/`,
+        mobileUrl: `http://${ip}:${PORT}/?platform=ios`,
+        camerasUrl: `http://${ip}:${PORT}/?mode=cameras`,
+        editorUrl: `http://${ip}:${PORT}/?mode=editor`,
+        tailscaleIp: rem.tailscaleIp || '',
+        tailscaleUrl: rem.tailscaleIp ? `http://${rem.tailscaleIp}:${PORT}/?mode=cameras` : '',
       };
     }
 
@@ -2148,28 +2400,84 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-House-Token');
+  res.setHeader('Access-Control-Allow-Private-Network', 'true');
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     res.end();
     return;
   }
 
+  // Real Lights Integration Endpoint for Kin & Home-Hub Dashboard
+  if (url.pathname === '/api/v1/integration/lights') {
+    const plan = plans.currentPlanObject();
+    const links = activeLinks();
+    if (req.method === 'GET') {
+      const rooms = (plan.rooms || []).map((r) => ({ id: r.id, name: r.name }));
+      const lights = (plan.lights || []).filter((l) => !l.disabled).map((l) => {
+        const link = links.get(l.id);
+        const st = link?.service === 'govee' ? govee.states.get(link.id) : null;
+        return { id: l.id, name: l.name, room: l.room, on: Boolean(st?.on), brightness: st?.brightness ?? 1 };
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ rooms, scenes: (plan.scenes || []).map((s) => ({ id: s.id, name: s.name })), lights }));
+      return;
+    }
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', async () => {
+        try {
+          const cmd = JSON.parse(body || '{}');
+          if (cmd.scene) {
+            await scheduler.executeSchedule({ name: `Kin/Hub Scene (${cmd.scene})`, action: 'scene', targetId: cmd.scene });
+          } else if (cmd.room) {
+            const on = Boolean(cmd.on);
+            for (const l of (plan.lights || []).filter((x) => !x.disabled && x.room === cmd.room)) {
+              await handleBridgeMessage({ type: 'command', kind: 'light', id: l.id, patch: { on }, state: { on } }).catch(() => {});
+            }
+          } else if (typeof cmd.allOn === 'boolean') {
+            for (const l of (plan.lights || []).filter((x) => !x.disabled)) {
+              await handleBridgeMessage({ type: 'command', kind: 'light', id: l.id, patch: { on: cmd.allOn }, state: { on: cmd.allOn } }).catch(() => {});
+            }
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        } catch (e) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: e.message }));
+        }
+      });
+      return;
+    }
+  }
+
+  // OpenIPC / Girafit W150 Security Cameras & Local NVR API
+  if (await cameras.handleHttp(req, res, url)) {
+    return;
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/boot') {
     const ip = primaryLanIp();
+    const rem = cameras.getRemoteAccessInfo();
     const tuyaSaved = readJSON(FILES.tuya, { configured: false, accessId: '', hasSecret: false, region: 'us' });
     const boot = {
       ...plans.bootPayload(),
       services: getServicesInfo(),
+      cameras: cameras.listPayload(),
       tuya: { configured: Boolean(tuyaSaved.configured), accessId: tuyaSaved.accessId || '', hasSecret: Boolean(tuyaSaved.hasSecret), region: tuyaSaved.region || 'us' },
       smartLife: { connected: false, userCode: '', account: '' },
       agent: aiGateway.statusPayload(),
       agentLive: aiGateway.state === 'live',
       lan: {
         ip,
-        panelUrl: `http://${ip}:5199/`,
-        mobileUrl: `http://${ip}:5199/?platform=ios`,
+        port: PORT,
+        panelUrl: `http://${ip}:${PORT}/`,
+        mobileUrl: `http://${ip}:${PORT}/?platform=ios`,
+        camerasUrl: `http://${ip}:${PORT}/?mode=cameras`,
+        tailscaleIp: rem.tailscaleIp || '',
+        tailscaleCamerasUrl: rem.tailscaleIp ? `http://${rem.tailscaleIp}:${PORT}/?mode=cameras` : '',
       },
     };
     res.writeHead(200, { 'Content-Type': 'application/json' });

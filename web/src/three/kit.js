@@ -143,6 +143,9 @@ const FLOORS = {
   tile: () => tiles('#d5dade', 4, '#aab0b8'),
   stone: () => tiles('#a2a7ae', 3, '#7c828b'),
   rug: () => carpet('#4b5870'),
+  patio: () => tiles('#9aa1a8', 2, '#697078'),
+  deck: () => planks('#8f6443'),
+  grass: () => carpet('#406d3c'),
 };
 
 const floorMaterials = new Map();
@@ -152,7 +155,7 @@ export function floorMaterial(kind) {
   if (!floorMaterials.has(name)) {
     floorMaterials.set(name, new THREE.MeshStandardMaterial({
       map: FLOORS[name](),
-      roughness: name === 'rug' ? 0.96 : (name === 'tile' || name === 'stone' ? 0.55 : 0.75),
+      roughness: (name === 'rug' || name === 'grass') ? 0.96 : (name === 'tile' || name === 'stone' || name === 'patio' ? 0.58 : 0.75),
     }));
   }
   return floorMaterials.get(name);

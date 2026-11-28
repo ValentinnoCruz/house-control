@@ -31,6 +31,8 @@ export function createStore(config) {
   const features = {};
 
   let restored = false;
+  let fadeDurationMs = Number(localStorage.getItem('house.fadeMs') || 0) || 0;
+  let fadeTimer = 0;
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
     if (saved && saved.home === config.name) {
@@ -183,14 +185,40 @@ export function createStore(config) {
       return features[id] || { modes: AC_MODES, fans: AC_FANS, sleep: true, eco: true, swing: true };
     },
 
+    get fadeDurationMs() { return fadeDurationMs; },
+    setFadeDurationMs(ms) {
+      fadeDurationMs = Math.max(0, Number(ms) || 0);
+      try { localStorage.setItem('house.fadeMs', String(fadeDurationMs)); } catch { /* ignore */ }
+    },
+
+    snapshotLights() {
+      return {
+        lights: JSON.parse(JSON.stringify(state.lights)),
+        scene: state.scene,
+      };
+    },
+
+    restoreSnapshot(snap) {
+      if (!snap?.lights) return;
+      clearInterval(fadeTimer);
+      let any = false;
+      for (const [id, prev] of Object.entries(snap.lights)) {
+        any = writeLight(id, prev) || any;
+      }
+      state.scene = snap.scene || null;
+      if (any) emit({ type: 'bulk' });
+    },
+
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 
     setLight(id, patch) {
+      clearInterval(fadeTimer);
       if (writeLight(id, patch)) { state.scene = null; emit({ type: 'light', id }); }
     },
     toggleLight(id) { store.setLight(id, { on: !state.lights[id].on }); },
 
     setAllLights(on) {
+      clearInterval(fadeTimer);
       let any = false;
       for (const id of Object.keys(state.lights)) any = writeLight(id, { on }) || any;
       if (any) { state.scene = null; emit({ type: 'bulk' }); }
@@ -200,21 +228,72 @@ export function createStore(config) {
       if (writeAC(id, patch)) emit({ type: 'ac', id });
     },
 
-    applyScene(sceneId) {
+    applyScene(sceneId, { fadeMs } = {}) {
       const scene = config.scenes.find((s) => s.id === sceneId);
       if (!scene) return;
-      for (const id of Object.keys(state.lights)) {
-        const patch = { ...(scene.lights['*'] || {}), ...(scene.lights[id] || {}) };
-        // A scene that sets a white temperature should not be overridden by a stale colour.
-        if (!('color' in patch) && 'temp' in patch) patch.color = null;
-        writeLight(id, patch);
+      clearInterval(fadeTimer);
+      const dur = fadeMs ?? fadeDurationMs;
+      if (!dur || dur <= 0) {
+        for (const id of Object.keys(state.lights)) {
+          const patch = { ...(scene.lights['*'] || {}), ...(scene.lights[id] || {}) };
+          if (!('color' in patch) && 'temp' in patch) patch.color = null;
+          writeLight(id, patch);
+        }
+        for (const id of Object.keys(state.acs)) {
+          const patch = { ...(scene.acs['*'] || {}), ...(scene.acs[id] || {}) };
+          if (Object.keys(patch).length) writeAC(id, patch);
+        }
+        state.scene = sceneId;
+        emit({ type: 'bulk', scene: sceneId });
+        return;
       }
+
+      // Smooth multi-step crossfade for living room cinema ambiance
       for (const id of Object.keys(state.acs)) {
         const patch = { ...(scene.acs['*'] || {}), ...(scene.acs[id] || {}) };
         if (Object.keys(patch).length) writeAC(id, patch);
       }
+      const startMap = {};
+      const targetMap = {};
+      for (const id of Object.keys(state.lights)) {
+        const cur = state.lights[id];
+        startMap[id] = { ...cur };
+        const patch = { ...(scene.lights['*'] || {}), ...(scene.lights[id] || {}) };
+        if (!('color' in patch) && 'temp' in patch) patch.color = null;
+        targetMap[id] = patch;
+      }
       state.scene = sceneId;
-      emit({ type: 'bulk', scene: sceneId });
+      const steps = 5;
+      let step = 0;
+      const runFadeStep = () => {
+        step += 1;
+        const t = step / steps;
+        for (const [id, target] of Object.entries(targetMap)) {
+          const st = startMap[id];
+          const p = {};
+          if (target.on === true) {
+            p.on = true;
+            if ('brightness' in target) {
+              const b0 = st.on ? st.brightness : 0.08;
+              p.brightness = Math.round((b0 + (target.brightness - b0) * t) * 100) / 100;
+            }
+            if ('color' in target) p.color = target.color;
+            if ('temp' in target) p.temp = Math.round((st.temp || 3000) + (target.temp - (st.temp || 3000)) * t);
+          } else if (target.on === false) {
+            if (step < steps && st.on) {
+              p.on = true;
+              p.brightness = Math.max(0.06, Math.round((st.brightness * (1 - t)) * 100) / 100);
+            } else {
+              p.on = false;
+            }
+          }
+          writeLight(id, p);
+        }
+        emit({ type: 'bulk', scene: sceneId });
+        if (step >= steps) clearInterval(fadeTimer);
+      };
+      runFadeStep();
+      fadeTimer = setInterval(runFadeStep, Math.max(180, Math.round(dur / steps)));
     },
 
     /** Reports the state again, for a view that has only just started. */

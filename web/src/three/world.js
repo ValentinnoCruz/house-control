@@ -95,9 +95,82 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     acs.set(cfg.id, unit);
     scene.add(unit.group);
   }
+
+  /* ---------- 3D Security Camera Pins + Live Motion Alert Pulse ---------- */
+
+  const cameraPins = new Map();
+  const cameraHits = [];
+  const planCameras = (config.cameras && config.cameras.length)
+    ? config.cameras
+    : ((typeof window !== 'undefined' && window.__HOUSE_BOOT__?.cameras?.cameras) || []).map((bc, i) => {
+      const rm = config.rooms.find((r) => (r.id || '').toLowerCase() === (bc.room || '').toLowerCase()
+        || (r.name || '').toLowerCase().includes((bc.room || '').toLowerCase())) || config.rooms[0];
+      return {
+        id: bc.id || `cam.${i + 1}`,
+        cameraId: bc.id,
+        name: bc.name || bc.id,
+        room: rm?.id || config.rooms[0]?.id,
+        pos: rm ? [rm.x + 0.32 + (i % 3) * 0.4, rm.z + 0.32] : [center.x, center.z],
+        y: Math.max(1.8, H - 0.35),
+        rot: 45,
+        locked: false,
+      };
+    });
+
+  const camBodyMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.35, metalness: 0.25 });
+  const camLensMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.8 });
+  for (const camCfg of planCameras) {
+    const g = new THREE.Group();
+    g.position.set(camCfg.pos[0], camCfg.y ?? (H - 0.35), camCfg.pos[1]);
+    g.rotation.y = rad(camCfg.rot || 0);
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.15), camBodyMat);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.05, 14), camLensMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(0, 0, 0.085);
+
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), ledMat);
+    led.position.set(0, 0.048, 0.04);
+
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.12,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.65, 1.35, 16, 1, true), coneMat);
+    cone.rotation.x = -Math.PI / 2;
+    cone.position.set(0, -0.08, 0.72);
+
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.55), new THREE.MeshBasicMaterial());
+    hit.position.set(0, 0, 0.12);
+    hit.visible = false;
+    hit.userData = {
+      kind: 'camera',
+      id: camCfg.id,
+      cameraId: camCfg.cameraId || camCfg.id,
+      name: camCfg.name || camCfg.id,
+    };
+
+    g.add(body, lens, led, cone, hit);
+    scene.add(g);
+    cameraHits.push(hit);
+    cameraPins.set(camCfg.cameraId || camCfg.id, {
+      cfg: camCfg,
+      group: g,
+      hit,
+      coneMat,
+      ledMat,
+      alertUntil: 0,
+    });
+  }
+
   const baseHitTargets = [
     ...[...lights.values()].map((u) => u.hit),
     ...[...acs.values()].map((u) => u.hit),
+    ...cameraHits,
     ...(house.doorHits || []),
     ...interactiveFurnMeshes,
     ...house.floors,
@@ -552,6 +625,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
   function object3DOf(t) {
     if (t?.kind === 'furniture') return furnitureByIndex.get(t.index) || null;
     if (t?.kind === 'light') return lights.get(t.id)?.group || null;
+    if (t?.kind === 'camera') return cameraPins.get(t.cameraId || t.id)?.group || null;
     return null;
   }
 
@@ -559,15 +633,24 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     if (t?.kind === 'furniture') return Boolean(config.furniture[t.index]?.locked);
     if (t?.kind === 'light') return Boolean(config.lights.find((l) => l.id === t.id)?.locked);
     if (t?.kind === 'ac') return Boolean(config.acs.find((a) => a.id === t.id)?.locked);
+    if (t?.kind === 'camera') return Boolean(config.cameras?.find((c) => c.id === t.id)?.locked);
     if (t?.kind === 'room') return Boolean(config.rooms.find((r) => r.id === t.id)?.locked);
     return false;
   }
 
   function screenAnchor(t) {
     const unit = unitOf(t);
-    if (!unit) return null;
-    unit.anchor(v).project(camera);
-    return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
+    if (unit) {
+      unit.anchor(v).project(camera);
+      return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
+    }
+    if (t?.kind === 'camera') {
+      const pin = cameraPins.get(t.cameraId || t.id);
+      if (!pin) return null;
+      v.copy(pin.group.position).project(camera);
+      return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
+    }
+    return null;
   }
 
   function setHover(t) {
@@ -624,7 +707,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
 
     if (isEditable && onMove && ev.button === 0 && !ev.shiftKey) {
       const hit = pick(ev);
-      if (hit && (hit.kind === 'furniture' || hit.kind === 'light') && !isTargetLocked(hit)) {
+      if (hit && (hit.kind === 'furniture' || hit.kind === 'light' || hit.kind === 'camera') && !isTargetLocked(hit)) {
         const obj = object3DOf(hit);
         const yPlane = obj ? obj.position.y : 0;
         const pt = pickFloorPoint(ev, yPlane);
@@ -832,6 +915,24 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     }
     for (const unit of lights.values()) active = unit.update(dt) || active;
     for (const unit of acs.values()) active = unit.update(dt) || active;
+    if (cameraPins.size) {
+      const tSec = now / 1000;
+      for (const pin of cameraPins.values()) {
+        if (pin.alertUntil > now) {
+          const pulse = 0.5 + 0.5 * Math.sin(tSec * 8);
+          pin.coneMat.color.setHex(0xef4444);
+          pin.coneMat.opacity = 0.16 + 0.22 * pulse;
+          pin.ledMat.color.setHex(pulse > 0.5 ? 0xef4444 : 0xfca5a5);
+          active = true;
+        } else if (pin.alertUntil !== 0) {
+          pin.alertUntil = 0;
+          pin.coneMat.color.setHex(0x38bdf8);
+          pin.coneMat.opacity = 0.12;
+          pin.ledMat.color.setHex(0x38bdf8);
+          active = true;
+        }
+      }
+    }
     if (shadowFrames > 0) { renderer.shadowMap.needsUpdate = true; shadowFrames--; active = true; }
     if (active || awake > 0) {
       composer.render(dt);
@@ -921,6 +1022,12 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
       walk.padF = clamp(forward, -1, 1);
       walk.padR = clamp(rightDir, -1, 1);
       if (walk.padF || walk.padR) wake(6);
+    },
+    pulseCameraAlert(cameraId) {
+      const targets = cameraId ? [cameraPins.get(cameraId)].filter(Boolean) : [...cameraPins.values()];
+      const until = performance.now() + 14000;
+      for (const p of targets) p.alertUntil = until;
+      if (targets.length) wake(12);
     },
     getWalkthrough() { return walkthrough; },
     setWalkthrough(on, roomId = null) {
