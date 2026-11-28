@@ -1824,6 +1824,181 @@ html:not(.native) .notch {
   color: var(--faint);
 }
 
+/* ---------- Surface Side-by-Side Split Layout, Tools Drawer, Undo Toast, Camera PiP & 7-Day Chart ---------- */
+
+.panel-tools-drawer {
+  display: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.panel-tools-drawer.open {
+  display: flex;
+}
+
+.panel-toast.has-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: auto;
+}
+.toast-undo-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.toast-undo-btn:hover, .toast-undo-btn:active {
+  background: rgba(255, 255, 255, 0.34);
+}
+
+.camera-pip-card {
+  position: absolute;
+  top: 70px;
+  right: 18px;
+  width: min(360px, calc(100% - 36px));
+  z-index: 40;
+  border-radius: 18px;
+  overflow: hidden;
+  background: rgba(10, 15, 28, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(16px);
+}
+.camera-pip-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12.5px;
+}
+.camera-pip-head b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.camera-pip-head .round.tiny {
+  width: 28px;
+  height: 28px;
+}
+.camera-pip-frame {
+  width: 100%;
+  height: 215px;
+  border: 0;
+  display: block;
+  background: #050811;
+}
+
+.energy-chart {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  height: 112px;
+  padding: 10px 8px 6px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.energy-day-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.energy-day-val {
+  font-size: 9.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.energy-day-track {
+  flex: 1;
+  width: 100%;
+  max-width: 22px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.energy-day-fill {
+  width: 100%;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #38bdf8, #3b82f6);
+  transition: height 260ms ease;
+}
+.energy-day-lbl {
+  font-size: 10.5px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+@media (min-width: 960px) {
+  .card.tablet-fullscreen.tablet-landscape .stage {
+    inset: 0 auto 0 0;
+    width: 54%;
+    height: 100%;
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 88%, transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 88%, transparent 100%);
+  }
+  .card.tablet-fullscreen.tablet-landscape .stage canvas {
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 90%, transparent 100%);
+  }
+  .card.tablet-fullscreen.tablet-landscape .stage::after {
+    right: 0;
+    height: 96px;
+  }
+  .card.tablet-fullscreen.tablet-landscape .top {
+    width: 54%;
+    padding: 18px 20px 0 22px;
+  }
+  .card.tablet-fullscreen.tablet-landscape .panel,
+  .card.tablet-fullscreen.tablet-landscape .sheet {
+    inset: 16px 16px 16px auto;
+    width: calc(46% - 16px);
+    max-width: none;
+    margin: 0;
+    padding: 14px 18px;
+    border-radius: 26px;
+    background: rgba(14, 19, 34, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+  .card.tablet-fullscreen.tablet-landscape .sheet-body-scroll {
+    max-height: calc(100vh - 150px);
+  }
+  .card.tablet-fullscreen.tablet-landscape .grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .card.tablet-fullscreen.tablet-landscape .camera-pip-card {
+    top: auto;
+    bottom: 20px;
+    left: 20px;
+    right: auto;
+  }
+  .card.tablet-fullscreen.tablet-landscape .panel-toast {
+    left: auto;
+    right: 24px;
+    width: min(420px, calc(46% - 48px));
+  }
+}
+
 
 
 

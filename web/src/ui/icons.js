@@ -10,6 +10,8 @@ import {
   Star, Calendar, QrCode, History, Layers, Bookmark, Trash2, Play,
   Mic, Volume2, VolumeX, Monitor, Zap, Footprints, CloudRain, Search, Image, Timer, Plane,
   Ruler, AlarmClock, Compass, Battery, BatteryCharging, ChevronUp,
+  Video, VideoOff, Bell, BellOff, Megaphone, LayoutGrid, Pause, SkipBack, SkipForward,
+  Wifi, HardDrive, CheckCheck, Radio, FlipVertical2,
 } from 'lucide';
 
 const ICONS = {
@@ -33,6 +35,9 @@ const ICONS = {
   rain: CloudRain, search: Search, image: Image, timer: Timer, away: Plane,
   ruler: Ruler, alarm: AlarmClock, compass: Compass,
   battery: Battery, batteryCharging: BatteryCharging, up: ChevronUp,
+  video: Video, videoOff: VideoOff, bell: Bell, bellOff: BellOff, siren: Megaphone,
+  grid: LayoutGrid, pause: Pause, skipBack: SkipBack, skipForward: SkipForward,
+  wifi: Wifi, drive: HardDrive, checkAll: CheckCheck, radio: Radio, flip: FlipVertical2,
 };
 
 export function icon(name, size = 18, stroke = 1.8) {

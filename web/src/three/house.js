@@ -37,10 +37,12 @@ function wallSegments(config) {
   };
 
   for (const r of config.rooms) {
-    findOrMakeLine('x', r.z, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: 1, wallColor: r.wallColor || null });
-    findOrMakeLine('x', r.z + r.d, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: -1, wallColor: r.wallColor || null });
-    findOrMakeLine('z', r.x, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: 1, wallColor: r.wallColor || null });
-    findOrMakeLine('z', r.x + r.w, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: -1, wallColor: r.wallColor || null });
+    if (r.outdoor) continue;
+    const fw = Boolean(r.fullWalls);
+    findOrMakeLine('x', r.z, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: 1, wallColor: r.wallColor || null, fullWalls: fw });
+    findOrMakeLine('x', r.z + r.d, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: -1, wallColor: r.wallColor || null, fullWalls: fw });
+    findOrMakeLine('z', r.x, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: 1, wallColor: r.wallColor || null, fullWalls: fw });
+    findOrMakeLine('z', r.x + r.w, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: -1, wallColor: r.wallColor || null, fullWalls: fw });
   }
   config.openings.forEach((o, openIdx) => {
     const alongX = o.from[1] === o.to[1];
@@ -83,12 +85,14 @@ function wallSegments(config) {
         inside: covering[0].inside,
         colorPos,
         colorNeg,
+        fullWalls: covering.some((e) => e.fullWalls),
         opening: l.openings.find((o) => o.a < mid && mid < o.b) || null,
       };
       const prev = run[run.length - 1];
       if (prev && Math.abs(prev.b - seg.a) < EPS && prev.kind === seg.kind
         && prev.inside === seg.inside && prev.opening === seg.opening
-        && prev.colorPos === seg.colorPos && prev.colorNeg === seg.colorNeg) prev.b = seg.b;
+        && prev.colorPos === seg.colorPos && prev.colorNeg === seg.colorNeg
+        && prev.fullWalls === seg.fullWalls) prev.b = seg.b;
       else run.push(seg);
     }
     // Free ends get a small extension so corners close up.
@@ -173,22 +177,23 @@ export function buildHouse(config, camDir) {
     const segMats = wallMatsForSegment(s);
 
     if (type === 'open') continue;
-    if (type === 'door') {
+    if (type === 'door' || type === 'garageDoor') {
       // Curb version (used when exterior wall is cut away)
       const curbGroup = new THREE.Group();
       pieceTo(curbGroup, s, a, b, 0, CURB, t, segMats);
       group.add(curbGroup);
 
-      // Full version (used when wall is standing): header wall above door + trim + hinged leaf
+      // Full version (used when wall is standing): header wall above door + trim + hinged or roll-up leaf
       const fullGroup = new THREE.Group();
-      const height = exterior ? H : Hi;
+      const height = (exterior || s.fullWalls) ? H : Hi;
       const doorLen = Math.max(0.4, b - a);
-      const doorH = Math.min(s.opening?.head || 2.05, exterior ? H - 0.15 : Hi);
+      const defaultHead = type === 'garageDoor' ? 2.2 : 2.05;
+      const doorH = Math.min(s.opening?.head || defaultHead, height > CURB + 0.3 ? height - 0.12 : height);
 
       if (doorH < height - 0.02) {
         pieceTo(fullGroup, s, a, b, doorH, height, t, segMats);
       }
-      if (!exterior && Hi < H) {
+      if (!exterior && !s.fullWalls && Hi < H) {
         const blk = pieceTo(fullGroup, s, a, b, Hi, H, 0.04, blocker);
         blk.receiveShadow = false;
       }
@@ -199,6 +204,77 @@ export function buildHouse(config, camDir) {
       pieceTo(fullGroup, s, a, Math.min(b, a + fw), 0, doorH, ft, frame);
       pieceTo(fullGroup, s, Math.max(a, b - fw), b, 0, doorH, ft, frame);
       pieceTo(fullGroup, s, a, b, Math.max(0, doorH - fw), doorH, ft, frame);
+
+      if (type === 'garageDoor') {
+        const doorLeaf = new THREE.Group();
+        doorLeaf.position.set(s.axis === 'x' ? (a + b) / 2 : s.c, 0, s.axis === 'x' ? s.c : (a + b) / 2);
+        const garageWhite = mat('#e5e7eb', { rough: 0.55, metal: 0.15 });
+        const seamMat = mat('#9ca3af', { rough: 0.7 });
+        const panelCount = 4;
+        const innerLen = Math.max(0.4, doorLen - fw * 2);
+        const panelH = doorH / panelCount;
+        for (let pi = 0; pi < panelCount; pi++) {
+          const py = pi * panelH + 0.01;
+          const ph = panelH - 0.02;
+          const panel = s.axis === 'x'
+            ? at(box(innerLen, ph, 0.055, garageWhite, { r: 0.008 }), 0, py, 0)
+            : at(box(0.055, ph, innerLen, garageWhite, { r: 0.008 }), 0, py, 0);
+          panel.castShadow = panel.receiveShadow = true;
+          doorLeaf.add(panel);
+
+          if (pi > 0) {
+            const seam = s.axis === 'x'
+              ? at(box(innerLen, 0.014, 0.062, seamMat, { r: 0 }), 0, pi * panelH - 0.007, 0)
+              : at(box(0.062, 0.014, innerLen, seamMat, { r: 0 }), 0, pi * panelH - 0.007, 0);
+            doorLeaf.add(seam);
+          }
+
+          // Top panel frosted glass transom windows
+          if (pi === panelCount - 1 && innerLen >= 1.6) {
+            const winCount = Math.min(6, Math.max(4, Math.floor(innerLen / 0.7)));
+            const winW = (innerLen * 0.72) / winCount;
+            const winH = ph * 0.48;
+            for (let wi = 0; wi < winCount; wi++) {
+              const off = -innerLen / 2 + (innerLen / winCount) * (wi + 0.5);
+              const winPane = s.axis === 'x'
+                ? at(box(winW, winH, 0.064, glass, { r: 0.005 }), off, py + ph * 0.26, 0)
+                : at(box(0.064, winH, winW, glass, { r: 0.005 }), 0, py + ph * 0.26, off);
+              winPane.castShadow = false;
+              doorLeaf.add(winPane);
+            }
+          }
+        }
+
+        const hit = new THREE.Mesh(
+          s.axis === 'x' ? new THREE.BoxGeometry(doorLen, Math.max(1.4, doorH), 0.34) : new THREE.BoxGeometry(0.34, Math.max(1.4, doorH), doorLen),
+          new THREE.MeshBasicMaterial()
+        );
+        hit.position.set(0, doorH / 2, 0);
+        hit.visible = false;
+        const doorIndex = doors.length;
+        hit.userData = { kind: 'door', index: doorIndex };
+        doorLeaf.add(hit);
+        fullGroup.add(doorLeaf);
+        group.add(fullGroup);
+
+        const maxLift = Math.max(0.8, doorH - 0.18);
+        doors.push({
+          index: doorIndex,
+          mode: 'rollup',
+          doorLeaf,
+          open: false,
+          lift: 0,
+          goalLift: 0,
+          maxLift,
+          toggle() {
+            this.open = !this.open;
+            this.goalLift = this.open ? this.maxLift : 0;
+          },
+        });
+        doorHits.push(hit);
+        wallEntries.push({ exterior, nx, nz, curbGroup, fullGroup });
+        continue;
+      }
 
       // Interactive 3D hinged door leaf inside the doorway
       const hinge = new THREE.Group();
@@ -232,6 +308,7 @@ export function buildHouse(config, camDir) {
 
       const doorState = {
         index: doorIndex,
+        mode: 'hinge',
         hinge,
         open: false,
         angle: 0,
@@ -256,7 +333,7 @@ export function buildHouse(config, camDir) {
 
     // Full version (used when wall is standing)
     const fullGroup = new THREE.Group();
-    const height = exterior ? H : Hi;
+    const height = (exterior || s.fullWalls) ? H : Hi;
     if (type === 'window' && exterior) {
       const { sill, head } = s.opening;
       pieceTo(fullGroup, s, a, b, 0, sill, t, segMats);
@@ -269,7 +346,7 @@ export function buildHouse(config, camDir) {
       for (const [fa, fb, y0, y1] of bars) pieceTo(fullGroup, s, fa, fb, y0, y1, 0.07, frame);
     } else {
       pieceTo(fullGroup, s, a, b, 0, height, t, segMats);
-      if (!exterior && Hi < H) {
+      if (!exterior && !s.fullWalls && Hi < H) {
         const blk = pieceTo(fullGroup, s, a, b, Hi, H, 0.04, blocker);
         blk.receiveShadow = false;
       }
@@ -303,6 +380,19 @@ export function buildHouse(config, camDir) {
   function updateDoors(dt) {
     let moving = false;
     for (const d of doors) {
+      if (d.mode === 'rollup') {
+        const diff = d.goalLift - d.lift;
+        if (Math.abs(diff) > 0.004) {
+          d.lift += diff * (1 - Math.exp(-dt * 6.5));
+          moving = true;
+        } else if (d.lift !== d.goalLift) {
+          d.lift = d.goalLift;
+          moving = true;
+        }
+        d.doorLeaf.position.y = d.lift;
+        d.doorLeaf.scale.y = Math.max(0.08, 1 - (d.lift / d.maxLift) * 0.92);
+        continue;
+      }
       const diff = d.goalAngle - d.angle;
       if (Math.abs(diff) > 0.003) {
         d.angle += diff * (1 - Math.exp(-dt * 8));

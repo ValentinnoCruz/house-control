@@ -256,7 +256,7 @@ export function createStandbyScreensaver({ card, getWorld, config, state, getWea
 
 /* ---------- 4. Living Room "Couch & Movie" Quick-Action Dock ---------- */
 
-export function createLivingRoomDock({ config, store, toast }) {
+export function createLivingRoomDock({ config, store, toast, onBeforePreset }) {
   const findLivingRoomLights = () => {
     const livingRoom = config.rooms.find((r) => /living|lounge|family|main|great/i.test(r.name || r.id)) || config.rooms[0];
     if (!livingRoom) return config.lights;
@@ -266,6 +266,7 @@ export function createLivingRoomDock({ config, store, toast }) {
 
   const applyPreset = (mode) => {
     haptic('medium');
+    onBeforePreset?.();
     const targets = findLivingRoomLights();
     if (mode === 'movie') {
       targets.forEach((l, idx) => {
@@ -296,6 +297,8 @@ export function createLivingRoomDock({ config, store, toast }) {
   };
 
   const el = h('div.surface-quick-dock',
+    h('button.dock-btn', { onclick: () => { haptic('medium'); location.href = `${location.pathname}?mode=cameras`; }, title: 'Open Security Cameras Live View & 24/7 NVR' },
+      icon('video', 15), h('span', 'Cameras')),
     h('button.dock-btn', { onclick: () => applyPreset('movie'), title: 'Dim living room for watching TV or movies' },
       icon('tv', 15), h('span', 'Movie Glow')),
     h('button.dock-btn', { onclick: () => applyPreset('cozy'), title: 'Warm 2400K cozy living room lighting' },
