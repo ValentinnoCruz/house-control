@@ -28,8 +28,11 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
   let weatherMode = localStorage.getItem('house-control:weather') || 'clear'; // 'clear' | 'rain' | 'snow' | 'stars'
   let walkthrough = false;
 
+  let ecoMode = localStorage.getItem('house.ecoFps') !== '0';
+  let dprCap = Number(localStorage.getItem('house.dprCap') || 1.35) || 1.35;
+
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;
@@ -39,7 +42,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(background);
 
-  const camera = new THREE.PerspectiveCamera(24, 1, 0.25, 120);
+  const camera = new THREE.PerspectiveCamera(24, 1, 0.25, 250);
 
   const { minX, minZ, maxX, maxZ } = config.bounds;
   const H = config.wallHeight;
@@ -322,9 +325,8 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     padR: 0,
   };
 
-  let ecoMode = localStorage.getItem('house.ecoFps') !== '0';
-  let dprCap = Number(localStorage.getItem('house.dprCap') || 1.35) || 1.35;
   let lastUserTouchAt = performance.now();
+  let lastWheelAt = 0;
   const markTouch = () => { lastUserTouchAt = performance.now(); };
 
   let width = 1;
@@ -336,6 +338,11 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
   const right = new THREE.Vector3();
   const up = new THREE.Vector3();
   const fwd = new THREE.Vector3();
+  const tmpBox = new THREE.Box3();
+  const tmpBoxMin = new THREE.Vector3();
+  const tmpBoxMax = new THREE.Vector3();
+  const tmpCenter = new THREE.Vector3();
+  const tmpCenterSize = new THREE.Vector3();
 
   function basis(az, el) {
     const a = rad(az);
@@ -348,7 +355,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
   // Smallest distance at which `box` fits the usable part of the viewport.
   function fitDistance(box, az, el, fill) {
     basis(az, el);
-    const c = box.getCenter(new THREE.Vector3());
+    const c = box.getCenter(tmpCenter);
     const usableH = Math.max(0.3, (height - topInset - bottomInset) / height);
     const tanV = Math.tan(rad(camera.fov / 2)) * fill * usableH;
     const tanH = Math.tan(rad(camera.fov / 2)) * camera.aspect * fill;
@@ -364,26 +371,26 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
   function frameGoal() {
     if (walkthrough) return;
     const f = rig.focus;
-    let box;
+    let box = null;
     let fill = 0.96;
     if (f?.kind === 'room') {
       const r = config.rooms.find((x) => x.id === f.id);
       if (r) {
-        box = new THREE.Box3(new THREE.Vector3(r.x, 0, r.z), new THREE.Vector3(r.x + r.w, H * 0.75, r.z + r.d));
+        box = tmpBox.set(tmpBoxMin.set(r.x, 0, r.z), tmpBoxMax.set(r.x + r.w, H * 0.75, r.z + r.d));
         fill = 0.84;
       }
     } else if (f?.kind === 'ac') {
       const unit = acs.get(f.id);
       if (unit) {
         const p = unit.group.position;
-        const out = new THREE.Vector3(0, 0, 1).applyQuaternion(unit.group.quaternion);
-        box = new THREE.Box3().setFromCenterAndSize(
-          new THREE.Vector3(p.x + out.x * 1.3, 1.25, p.z + out.z * 1.3), new THREE.Vector3(3.6, 2.6, 3.6));
+        const out = tmpBoxMin.set(0, 0, 1).applyQuaternion(unit.group.quaternion);
+        box = tmpBox.setFromCenterAndSize(
+          tmpBoxMax.set(p.x + out.x * 1.3, 1.25, p.z + out.z * 1.3), tmpCenterSize.set(3.6, 2.6, 3.6));
         fill = 0.92;
       }
     }
     if (!box) {
-      box = new THREE.Box3(new THREE.Vector3(minX, 0, minZ), new THREE.Vector3(maxX, H * 0.8, maxZ));
+      box = tmpBox.set(tmpBoxMin.set(minX, 0, minZ), tmpBoxMax.set(maxX, H * 0.8, maxZ));
     }
     const { dist, center: c } = fitDistance(box, rig.goal.az, rig.goal.el, fill);
     rig.goal.dist = dist * rig.zoom;
@@ -434,12 +441,13 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     }
 
     const k = instant ? 1 : 1 - Math.exp(-dt * 5.5);
+    const kDist = instant ? 1 : 1 - Math.exp(-dt * 11);
     const g = rig.goal;
     const delta = Math.abs(g.az - rig.az) + Math.abs(g.el - rig.el) + Math.abs(g.dist - rig.dist) * 2
       + rig.target.distanceTo(g.target) * 4;
     rig.az += (g.az - rig.az) * k;
     rig.el += (g.el - rig.el) * k;
-    rig.dist += (g.dist - rig.dist) * k;
+    rig.dist += (g.dist - rig.dist) * kDist;
     rig.target.lerp(g.target, k);
     basis(rig.az, rig.el);
     camera.position.copy(rig.target).addScaledVector(fwd, -rig.dist);
@@ -504,10 +512,26 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     raycaster.setFromCamera(ndc, camera);
   }
 
+  function isChainVisible(obj) {
+    for (let p = obj; p; p = p.parent) {
+      if (!p.visible) return false;
+    }
+    return true;
+  }
+
   function pick(ev) {
     setRay(ev);
     const targets = isEditable ? [...baseHitTargets, ...furnitureMeshes] : baseHitTargets;
-    const hits = raycaster.intersectObjects(targets, false);
+    const hits = raycaster.intersectObjects(targets, false).filter((h) => {
+      // Invisible raycast hitboxes (e.g. door/light click volumes) have object.visible === false on themselves,
+      // while their parent groups control cutaway visibility. Check ancestor visibility for parents.
+      let p = h.object.parent;
+      while (p) {
+        if (!p.visible) return false;
+        p = p.parent;
+      }
+      return h.object.userData?.kind ? true : isChainVisible(h.object);
+    });
     if (!hits.length) return null;
     // Devices, doors, and furniture win over the room floor they stand on.
     const nonFloor = hits.find((h) => h.object.userData.kind && h.object.userData.kind !== 'room');
@@ -698,7 +722,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
       }
       return;
     }
-    if (ev.pointerType !== 'touch') setHover(pick(ev));
+    if (ev.pointerType !== 'touch' && performance.now() - lastWheelAt > 180) setHover(pick(ev));
   });
 
   const release = (ev) => {
@@ -759,6 +783,8 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
   canvas.addEventListener('pointerleave', () => { if (!drag && !dragItem) setHover(null); });
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
+    markTouch();
+    lastWheelAt = performance.now();
     if (walkthrough) {
       const sinY = Math.sin(walk.yaw);
       const cosY = Math.cos(walk.yaw);
@@ -770,7 +796,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     }
     rig.zoom = clamp(rig.zoom * Math.exp(ev.deltaY * 0.0015), ZOOM_MIN, ZOOM_MAX);
     frameGoal();
-    wake();
+    wake(6);
   }, { passive: false });
   canvas.style.cursor = 'grab';
 
@@ -800,12 +826,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     active = (house.updateDoors?.(dt) || false) || active;
     active = updateWeather(dt, now / 1000) || active;
     if (furnitureGroup.userData.interactiveProps?.size) {
-      let anyPropActive = false;
-      for (const p of furnitureGroup.userData.interactiveProps.values()) {
-        if (p.active) { anyPropActive = true; break; }
-      }
-      if (anyPropActive) {
-        furnitureGroup.userData.updateProps?.(dt, now / 1000);
+      if (furnitureGroup.userData.updateProps?.(dt, now / 1000)) {
         active = true;
       }
     }

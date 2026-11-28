@@ -60,6 +60,7 @@ const FURNITURE_LABELS = {
   bookshelf: 'Bookshelf',
   chimney: 'Chimney / fireplace',
   washer: 'Washer / dryer',
+  slidingGlassDoor: 'Sliding glass door',
 };
 
 const round = (v, step = 0.05) => Math.round(v / step) * step;
@@ -101,8 +102,9 @@ function topLeftAnchor(item) {
 }
 
 function setFurnitureFootprint(item, newW, newD) {
+  const minD = item.type === 'slidingGlassDoor' ? 0.08 : 0.25;
   const w = fix(clamp(newW, 0.25, 10));
-  const d = fix(clamp(newD, 0.25, 10));
+  const d = fix(clamp(newD, minD, 10));
   if (item.type === 'rug') {
     item.size = [w, d];
     item.width = w;
@@ -120,8 +122,9 @@ function setFurnitureFootprint(item, newW, newD) {
 }
 
 function resizeFurnitureOneSide(item, nextW, nextD, fixedAnchor = null) {
+  const minD = item.type === 'slidingGlassDoor' ? 0.08 : 0.25;
   const w = fix(clamp(nextW, 0.25, 10));
-  const d = fix(clamp(nextD, 0.25, 10));
+  const d = fix(clamp(nextD, minD, 10));
   const [ax, az] = fixedAnchor || topLeftAnchor(item);
   const rad = -(item.rot || 0) * Math.PI / 180;
   item.pos = [
@@ -959,7 +962,11 @@ export async function bootEditor(root) {
           : sv('rect', { x: -w / 2, y: -d / 2, width: w, height: d, rx: 0.06, style: tintStyle }),
         isRound
           ? sv('circle', { cx: 0, cy: 0, r: (f.width || 1.25) / 2, fill: 'none', stroke: 'currentColor', 'stroke-width': 0.025, opacity: 0.65 })
-          : null,
+          : f.type === 'slidingGlassDoor'
+            ? sv('g', {},
+                sv('line', { x1: -w * 0.46, y1: -d * 0.14, x2: w * 0.04, y2: -d * 0.14, stroke: '#93c5fd', 'stroke-width': 0.03 }),
+                sv('line', { x1: -w * 0.04, y1: d * 0.14, x2: w * 0.46, y2: d * 0.14, stroke: '#bae6fd', 'stroke-width': 0.03 }))
+            : null,
         // a tick marks the front of the piece
         sv('path', { d: `M${-w / 4} ${d / 2}H${w / 4}`, class: 'front' }),
         labelText ? sv('text', { x: 0, y: 0.06, class: 'p-furn-label' }, document.createTextNode(labelText)) : null));
@@ -1078,7 +1085,8 @@ export async function bootEditor(root) {
     return [p.x, p.y];
   }
 
-  // Wheel zoom on the 2D floor plan (zooms smoothly around cursor).
+  // Wheel zoom on the 2D floor plan (zooms smoothly around cursor, rAF-coalesced).
+  let wheelRaf = 0;
   plan.addEventListener('wheel', (ev) => {
     ev.preventDefault();
     const [wx, wz] = planPoint(ev);
@@ -1090,8 +1098,13 @@ export async function bootEditor(root) {
     const cz = (b.minZ + b.maxZ) / 2 + pan2D[1];
     const k = 1 - prevZoom / zoom2D;
     pan2D = [pan2D[0] + (wx - cx) * k, pan2D[1] + (wz - cz) * k];
-    updateZoomUI();
-    renderPlan();
+    if (!wheelRaf) {
+      wheelRaf = requestAnimationFrame(() => {
+        wheelRaf = 0;
+        updateZoomUI();
+        renderPlan();
+      });
+    }
   }, { passive: false });
 
   // Puts an AC on the nearest wall of the room under (or nearest to) the pointer.
@@ -1998,7 +2011,7 @@ export async function bootEditor(root) {
               parse: parseNum,
             })
           ),
-          ['plant', 'wardrobe', 'bookshelf', 'chimney'].includes(item.type)
+          ['plant', 'wardrobe', 'bookshelf', 'chimney', 'slidingGlassDoor'].includes(item.type)
             ? bind('Height, m', number(0.05), { ...optional(item, 'height'), parse: optNum })
             : null,
           h('p.note', 'Changing Width or Length anchors the top-left corner (marked with a small dot on the 2D plan) and resizes from one side only.')),
@@ -2036,8 +2049,12 @@ export async function bootEditor(root) {
           bind('Type', choice([['door', 'Door'], ['open', 'Open passage'], ['window', 'Window']]), { ...prop(item, 'type', 'door'), event: 'change' }),
           row(bind('From X', number(), { ...at(item, 'from', 0), parse: parseNum }), bind('From Z', number(), { ...at(item, 'from', 1), parse: parseNum })),
           row(bind('To X', number(), { ...at(item, 'to', 0), parse: parseNum }), bind('To Z', number(), { ...at(item, 'to', 1), parse: parseNum })),
-          item.type === 'window' ? row(bind('Sill, m', number(), { ...prop(item, 'sill', 0.85), parse: parseNum }),
-            bind('Head, m', number(), { ...prop(item, 'head', 2.1), parse: parseNum })) : null,
+          item.type === 'window'
+            ? row(bind('Sill, m', number(), { ...prop(item, 'sill', 0.85), parse: parseNum }),
+                bind('Head, m', number(), { ...prop(item, 'head', 2.1), parse: parseNum }))
+            : item.type === 'door'
+              ? bind('Head, m (header wall starts above this height)', number(0.05), { ...prop(item, 'head', 2.05), parse: parseNum })
+              : null,
           h('p.note', 'Both points must lie on the same wall line (same X or same Z). Windows only show on the far walls; the walls facing the camera are cut away.')));
     } else if (kind === 'scene') {
       head(item.name || item.id, `id: ${item.id}`);

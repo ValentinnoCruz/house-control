@@ -14,25 +14,56 @@ const key = (v) => Math.round(v * 1000);
 // and attaching the opening (door, window, ...) and room paint colors that cover it.
 function wallSegments(config) {
   const lines = new Map();
-  const line = (axis, c) => {
-    const k = `${axis}:${key(c)}`;
-    if (!lines.has(k)) lines.set(k, { axis, c, edges: [], openings: [] });
-    return lines.get(k);
+  const findOrMakeLine = (axis, c, a, b) => {
+    const exactKey = `${axis}:${key(c)}`;
+    let target = lines.get(exactKey);
+    if (!target) {
+      for (const candidate of lines.values()) {
+        if (candidate.axis !== axis) continue;
+        if (Math.abs(candidate.c - c) <= 0.06) {
+          const overlaps = candidate.edges.some((e) => Math.max(e.a, a) <= Math.min(e.b, b) + 0.06);
+          if (overlaps) {
+            target = candidate;
+            break;
+          }
+        }
+      }
+    }
+    if (!target) {
+      target = { axis, c, edges: [], openings: [] };
+      lines.set(exactKey, target);
+    }
+    return target;
   };
 
   for (const r of config.rooms) {
-    line('x', r.z).edges.push({ a: r.x, b: r.x + r.w, inside: 1, wallColor: r.wallColor || null });
-    line('x', r.z + r.d).edges.push({ a: r.x, b: r.x + r.w, inside: -1, wallColor: r.wallColor || null });
-    line('z', r.x).edges.push({ a: r.z, b: r.z + r.d, inside: 1, wallColor: r.wallColor || null });
-    line('z', r.x + r.w).edges.push({ a: r.z, b: r.z + r.d, inside: -1, wallColor: r.wallColor || null });
+    findOrMakeLine('x', r.z, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: 1, wallColor: r.wallColor || null });
+    findOrMakeLine('x', r.z + r.d, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: -1, wallColor: r.wallColor || null });
+    findOrMakeLine('z', r.x, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: 1, wallColor: r.wallColor || null });
+    findOrMakeLine('z', r.x + r.w, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: -1, wallColor: r.wallColor || null });
   }
   config.openings.forEach((o, openIdx) => {
     const alongX = o.from[1] === o.to[1];
-    const k = alongX ? `x:${key(o.from[1])}` : `z:${key(o.from[0])}`;
-    const l = lines.get(k);
-    if (!l) return; // opening that is not on any wall: ignore
+    const axis = alongX ? 'x' : 'z';
+    const coord = alongX ? o.from[1] : o.from[0];
     const p = alongX ? [o.from[0], o.to[0]] : [o.from[1], o.to[1]];
-    l.openings.push({ ...o, openIdx, a: Math.min(...p), b: Math.max(...p) });
+    const oa = Math.min(...p);
+    const ob = Math.max(...p);
+    const k = `${axis}:${key(coord)}`;
+    let l = lines.get(k);
+    if (!l) {
+      let bestDist = 0.081;
+      for (const candidate of lines.values()) {
+        if (candidate.axis !== axis) continue;
+        const dist = Math.abs(candidate.c - coord);
+        if (dist < bestDist && candidate.edges.some((e) => Math.max(e.a, oa) < Math.min(e.b, ob))) {
+          bestDist = dist;
+          l = candidate;
+        }
+      }
+    }
+    if (!l) return; // opening that is not on any wall: ignore
+    l.openings.push({ ...o, openIdx, a: oa, b: ob });
   });
 
   const segments = [];
@@ -143,9 +174,33 @@ export function buildHouse(config, camDir) {
 
     if (type === 'open') continue;
     if (type === 'door') {
-      // Build an interactive 3D hinged door leaf inside the doorway
+      // Curb version (used when exterior wall is cut away)
+      const curbGroup = new THREE.Group();
+      pieceTo(curbGroup, s, a, b, 0, CURB, t, segMats);
+      group.add(curbGroup);
+
+      // Full version (used when wall is standing): header wall above door + trim + hinged leaf
+      const fullGroup = new THREE.Group();
+      const height = exterior ? H : Hi;
       const doorLen = Math.max(0.4, b - a);
-      const doorH = Math.min(2.05, exterior ? H - 0.15 : Hi);
+      const doorH = Math.min(s.opening?.head || 2.05, exterior ? H - 0.15 : Hi);
+
+      if (doorH < height - 0.02) {
+        pieceTo(fullGroup, s, a, b, doorH, height, t, segMats);
+      }
+      if (!exterior && Hi < H) {
+        const blk = pieceTo(fullGroup, s, a, b, Hi, H, 0.04, blocker);
+        blk.receiveShadow = false;
+      }
+
+      // Clean thin perimeter door jambs & header trim
+      const fw = 0.045;
+      const ft = t + 0.015;
+      pieceTo(fullGroup, s, a, Math.min(b, a + fw), 0, doorH, ft, frame);
+      pieceTo(fullGroup, s, Math.max(a, b - fw), b, 0, doorH, ft, frame);
+      pieceTo(fullGroup, s, a, b, Math.max(0, doorH - fw), doorH, ft, frame);
+
+      // Interactive 3D hinged door leaf inside the doorway
       const hinge = new THREE.Group();
       hinge.position.set(s.axis === 'x' ? a : s.c, 0, s.axis === 'x' ? s.c : a);
       const leaf = s.axis === 'x'
@@ -172,7 +227,8 @@ export function buildHouse(config, camDir) {
       const doorIndex = doors.length;
       hit.userData = { kind: 'door', index: doorIndex };
       hinge.add(hit);
-      group.add(hinge);
+      fullGroup.add(hinge);
+      group.add(fullGroup);
 
       const doorState = {
         index: doorIndex,
@@ -188,6 +244,7 @@ export function buildHouse(config, camDir) {
       };
       doors.push(doorState);
       doorHits.push(hit);
+      wallEntries.push({ exterior, nx, nz, curbGroup, fullGroup });
       continue;
     }
     if (type === 'window' && !exterior) continue;
