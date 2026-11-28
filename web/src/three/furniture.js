@@ -623,6 +623,79 @@ const builders = {
     return g;
   },
 
+  slidingGlassDoor({ width = 2.0, depth = 0.14, height = 2.1, color = '#262b36' }) {
+    const w = Math.max(1.0, width);
+    const d = Math.max(0.08, depth);
+    const h = Math.max(1.8, height);
+    const frameMat = mat(color || '#262b36', { rough: 0.45, metal: 0.4 });
+    const handleMat = mat(METAL, { rough: 0.22, metal: 0.88 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: '#a8d4f5',
+      roughness: 0.08,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.34,
+      emissive: '#3b6ea5',
+      emissiveIntensity: 0.22,
+    });
+
+    const outerT = 0.055;
+    const railH = 0.045;
+    const innerW = w - outerT * 2;
+    const innerH = h - railH * 2;
+    const panelW = innerW * 0.52;
+    const panelStile = 0.042;
+    const closedX = w / 2 - outerT - panelW / 2;
+    const openX = Math.max(-w / 2 + outerT + panelW / 2, closedX - (innerW - panelW));
+
+    const buildPanel = (zOffset) => {
+      const pg = new THREE.Group();
+      const pane = at(box(panelW - panelStile * 2, innerH - panelStile * 2, 0.014, glassMat, { r: 0 }), 0, railH + panelStile, zOffset);
+      pane.castShadow = false;
+      pg.add(
+        at(box(panelStile, innerH, 0.034, frameMat, { r: 0.004 }), -panelW / 2 + panelStile / 2, railH, zOffset),
+        at(box(panelStile, innerH, 0.034, frameMat, { r: 0.004 }), panelW / 2 - panelStile / 2, railH, zOffset),
+        at(box(panelW, panelStile, 0.034, frameMat, { r: 0.004 }), 0, railH, zOffset),
+        at(box(panelW, panelStile, 0.034, frameMat, { r: 0.004 }), 0, h - railH - panelStile, zOffset),
+        pane,
+      );
+      return pg;
+    };
+
+    // Fixed panel on back track
+    const fixedPanel = buildPanel(-d * 0.16);
+    fixedPanel.position.x = -w / 2 + outerT + panelW / 2;
+
+    // Animated sliding leaf on front track with vertical pull handles on both faces
+    const slidingLeaf = buildPanel(d * 0.16);
+    slidingLeaf.position.x = closedX;
+    slidingLeaf.add(
+      at(cyl(0.01, 0.01, 0.28, handleMat, 10), panelW / 2 - 0.075, h * 0.44, d * 0.16 + 0.028),
+      at(cyl(0.01, 0.01, 0.28, handleMat, 10), panelW / 2 - 0.075, h * 0.44, d * 0.16 - 0.028),
+    );
+
+    const g = group(
+      // Top track, dual-rail sill, left & right outer jambs
+      at(box(w, railH, d, frameMat, { r: 0.005 }), 0, h - railH, 0),
+      at(box(w, railH, d, frameMat, { r: 0.005 }), 0, 0, 0),
+      at(box(outerT, h, d, frameMat, { r: 0.005 }), -w / 2 + outerT / 2, 0, 0),
+      at(box(outerT, h, d, frameMat, { r: 0.005 }), w / 2 - outerT / 2, 0, 0),
+      fixedPanel,
+      slidingLeaf,
+    );
+
+    g.userData.interactiveProp = {
+      kind: 'slidingDoor',
+      label: 'Sliding Glass Door',
+      active: false,
+      leaf: slidingLeaf,
+      closedX,
+      openX,
+      curX: closedX,
+    };
+    return g;
+  },
+
   pantry({ width = 0.7, color = '#e4e1da' }) {
     const body = mat(color || '#e4e1da', { rough: 0.55 });
     const seam = mat(darker(color || '#e4e1da', 0.78), { rough: 0.7 });
@@ -677,6 +750,7 @@ export function baseFootprint(item) {
     case 'roundDiningSet': return [(w || 1.25) + 0.55, (w || 1.25) + 0.55];
     case 'coffeeBar': return [w || 1.2, 0.42];
     case 'pantry': return [w || 0.7, 0.68];
+    case 'slidingGlassDoor': return [w || 2.0, item.depth || 0.14];
     default: return [0.6, 0.6];
   }
 }
@@ -745,8 +819,24 @@ export function buildFurniture(items) {
   };
 
   root.userData.updateProps = (dt, elapsed) => {
+    let anyAnimating = false;
     for (const [idx, p] of interactiveProps.entries()) {
+      if (p.kind === 'slidingDoor') {
+        const targetX = p.active ? p.openX : p.closedX;
+        const diff = targetX - p.curX;
+        if (Math.abs(diff) > 0.002) {
+          p.curX += diff * (1 - Math.exp(-dt * 9));
+          p.leaf.position.x = p.curX;
+          anyAnimating = true;
+        } else if (p.curX !== targetX) {
+          p.curX = targetX;
+          p.leaf.position.x = targetX;
+          anyAnimating = true;
+        }
+        continue;
+      }
       if (!p.active) continue;
+      anyAnimating = true;
       if (p.kind === 'tv') {
         const hue = (elapsed * 0.08 + idx * 0.2) % 1;
         p.screenMat.emissive.setHSL(hue, 0.72, 0.48);
@@ -768,6 +858,7 @@ export function buildFurniture(items) {
         }
       }
     }
+    return anyAnimating;
   };
 
   return root;
