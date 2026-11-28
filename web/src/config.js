@@ -40,7 +40,7 @@ export const SERVICES = {
   hue: { name: 'Philips Hue', short: 'Hue' },
   homekit: { name: 'Apple Home', short: 'Apple Home' },
 };
-export const FLOOR_KINDS = ['oak', 'walnut', 'tile', 'stone', 'rug'];
+export const FLOOR_KINDS = ['oak', 'walnut', 'tile', 'stone', 'rug', 'patio', 'deck', 'grass'];
 
 /**
  * Checks whether a light with an optional MM-DD seasonal window is active on `now`.
@@ -124,6 +124,8 @@ export function normalize(raw) {
       x, z, w, d,
       floor: r.floor || 'oak',
       wallColor: r.wallColor || null,
+      fullWalls: Boolean(r.fullWalls),
+      outdoor: Boolean(r.outdoor),
       locked: Boolean(r.locked),
     };
   });
@@ -170,6 +172,17 @@ export function normalize(raw) {
     return { id: s.id, name: s.name || s.id, icon: s.icon || 'sun', custom: Boolean(s.custom), lights: s.lights || {}, acs: s.acs || {} };
   });
 
+  const cameras = (raw.cameras || []).map((c, i) => ({
+    id: c.id || `cam.${i + 1}`,
+    name: c.name || c.id || `Camera ${i + 1}`,
+    cameraId: c.cameraId || '',
+    room: c.room || rooms[0].id,
+    pos: isPoint(c.pos) ? c.pos : [rooms[0].x + 0.5, rooms[0].z + 0.5],
+    y: c.y ?? (raw.wallHeight ?? 2.6) - 0.35,
+    rot: c.rot || 0,
+    locked: Boolean(c.locked),
+  }));
+
   const minX = Math.min(...rooms.map((r) => r.x));
   const minZ = Math.min(...rooms.map((r) => r.z));
   const maxX = Math.max(...rooms.map((r) => r.x + r.w));
@@ -188,6 +201,7 @@ export function normalize(raw) {
     lights,
     allLights,
     acs,
+    cameras,
     scenes,
     bounds: { minX, minZ, maxX, maxZ },
   };

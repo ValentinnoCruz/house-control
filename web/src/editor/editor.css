@@ -636,6 +636,14 @@ html.touch-ui .furn-swatch {
   height: 34px;
 }
 
+.p-cam { cursor: move; }
+.p-cam.locked { cursor: default; }
+.p-cam rect { fill: #38bdf8; stroke: #0f172a; stroke-width: 0.04; }
+.p-cam .cam-fov { fill: rgba(56, 189, 248, 0.18); stroke: rgba(56, 189, 248, 0.35); stroke-width: 0.025; pointer-events: none; }
+.p-cam .cam-lens { fill: #0f172a; stroke: none; pointer-events: none; }
+.p-cam.sel rect { stroke: #fff; stroke-width: 0.07; }
+.p-open.garageDoor { stroke: #cbd5e1; stroke-width: 0.24; stroke-dasharray: 0.22 0.08; }
+
 @media (pointer: coarse) {
   .zoom-btn {
     height: 36px;

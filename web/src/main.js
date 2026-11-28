@@ -89,6 +89,7 @@ async function boot() {
         if (!target) return;
         if (target.kind === 'light') { haptic('light'); store.toggleLight(target.id); }
         else if (target.kind === 'ac') panel.openSheet(target);
+        else if (target.kind === 'camera') { haptic('light'); panel.openCameraPip?.(target); }
         else if (target.kind === 'room') panel.selectRoom(target.id);
       },
     });
@@ -99,7 +100,15 @@ async function boot() {
 
   panel.attach(world);
   // On a phone the header sits lower (status bar) but is closer to the model.
-  const applyInsets = () => (isPhone ? world.setInsets(50 + safeAreaTop(), 36) : world.setInsets(...STAGE_INSETS));
+  const applyInsets = () => {
+    if (isPhone) {
+      world.setInsets(50 + safeAreaTop(), 36);
+    } else if (panel.card.classList.contains('tablet-landscape') && window.innerWidth >= 960) {
+      world.setInsets(56, 16);
+    } else {
+      world.setInsets(...STAGE_INSETS);
+    }
+  };
   applyInsets();
   new ResizeObserver(() => (isPhone ? applyInsets() : world.resize())).observe(panel.canvas);
 
@@ -129,6 +138,17 @@ async function boot() {
   incoming.applyRemote = (update) => store.applyRemote(update);
   incoming.adopt = (state) => store.adopt(state);
   incoming.share = () => store.share();
+  incoming.cameraAlert = (evt) => {
+    if (!evt) return;
+    world?.pulseCameraAlert?.(evt.cameraId);
+    panel.toast(`${evt.cameraName}: ${evt.message}`, evt.kind === 'siren' ? 'Siren' : 'Camera', {
+      actionLabel: 'View Live',
+      onAction: () => panel.openCameraPip?.({ cameraId: evt.cameraId, name: evt.cameraName }),
+    });
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try { new Notification(evt.cameraName, { body: `${evt.message} (${evt.time})`, icon: evt.snapshotUrl || './icon.svg' }); } catch { /* ignore */ }
+    }
+  };
   // AI Access: an AI assistant's requests are run here, where the state of every device lives.
   const agent = createAgent({
     store, config, raw,
@@ -176,6 +196,7 @@ async function boot() {
       });
     }
     items.push('-',
+      { label: 'Security Cameras & 24/7 NVR…', icon: icon('video', 15), action: () => { location.href = `${location.pathname}?mode=cameras`; } },
       { label: 'Save Current Lights as Scene…', icon: icon('sparkles', 15), action: () => panel.openSheet({ kind: 'sceneBuilder' }) },
       { label: 'Schedules & Sunset Timers…', icon: icon('clock', 15), action: () => panel.openSheet({ kind: 'schedules' }) },
       { label: 'Edit Home (2D & 3D Floor Plan Editor)…', icon: icon('box', 15), action: () => { location.href = `${location.pathname}?mode=editor`; } },
@@ -233,7 +254,9 @@ async function renderShot(config, store, room) {
 }
 
 const mode = window.__HOUSE_BOOT__?.mode || new URLSearchParams(location.search).get('mode') || 'panel';
-if (mode === 'editor') {
+if (mode === 'cameras') {
+  import('./ui/cameras.js').then((m) => m.bootCameras(app)).catch((e) => fatal('Security Cameras failed to start', e));
+} else if (mode === 'editor') {
   document.documentElement.classList.add('mode-editor');
   import('./editor/editor.js').then((m) => m.bootEditor(app)).catch((e) => fatal('Editor failed to start', e));
 } else if (mode === 'agent') {

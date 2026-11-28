@@ -161,6 +161,11 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     'aria-label': 'Guest Lock',
     onclick: () => guestPinLock.toggleLock(),
   }, icon('unlock', 15));
+  const secCamBtn = h('button.round', {
+    title: 'Security Cameras — Live View, 24/7 Timeline, Motion Alerts & Two-Way Audio',
+    'aria-label': 'Security Cameras',
+    onclick: () => { haptic('medium'); location.href = `${location.pathname}?mode=cameras`; },
+  }, icon('video', 16));
   const editPlanBtn = h('button.round', {
     title: 'Open 2D Floor Plan Editor',
     'aria-label': 'Open 2D Floor Plan Editor',
@@ -387,6 +392,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const activeW = computeActiveWatts();
     energyBtn.classList.toggle('active', activeW > 0);
     energyBtn.replaceChildren(icon('zap', 12), `${activeW}W`);
+    toolsDrawerBtn.classList.toggle('active', Boolean(toolsExpanded || isWalk || weatherAuto || hMode !== 'off' || world?.getAutoOrbit?.() || studioActive));
     kioskBtn.classList.toggle('on', wakeKiosk.isFullscreen);
     kioskBtn.replaceChildren(icon(wakeKiosk.isFullscreen ? 'minimize' : 'maximize', 15));
     guestLockBtn.classList.toggle('on', guestPinLock.locked);
@@ -395,11 +401,31 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     walkTouchPad.sync();
   }
 
+  const camerasPill = h('button.pill.tiny.active', {
+    title: 'Open Security Cameras Hub (Live Grid, 24h Timeline, Motion Alerts, Two-Way Talk & Siren)',
+    onclick: () => { haptic('medium'); location.href = `${location.pathname}?mode=cameras`; },
+  }, icon('video', 12), 'Cameras');
+
+  let toolsExpanded = false;
+  const toolsDrawerBtn = h('button.pill.tiny', {
+    title: 'Show / hide 3D View, Weather, Heatmap, Studio FX & System tools',
+    onclick: () => {
+      toolsExpanded = !toolsExpanded;
+      toolsDrawer.classList.toggle('open', toolsExpanded);
+      toolsDrawerBtn.textContent = toolsExpanded ? 'Tools ▴' : 'Tools ▾';
+    },
+  }, 'Tools ▾');
+
   const navBar = h('div.panel-nav-toggles',
+    camerasPill,
     surfaceHubBtn,
     batteryPill,
-    toggleScenesBtn,
-    toggleRoomsBtn,
+    energyBtn,
+    schedulesBtn,
+    toolsDrawerBtn,
+    h('button.pill.tiny', { onclick: () => guestPinLock.guard(() => { location.href = `${location.pathname}?mode=editor`; }) }, '2D Plan ↗'));
+
+  const toolsDrawer = h('div.panel-tools-drawer',
     walkBtn,
     cutawayBtn,
     skyBtn,
@@ -407,22 +433,35 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     heatmapBtn,
     camTourBtn,
     studioBtn,
-    energyBtn,
-    schedulesBtn,
     activityBtn,
     qrBtn,
     syncBtn,
-    h('button.pill.tiny', { onclick: () => guestPinLock.guard(() => { location.href = `${location.pathname}?mode=editor`; }) }, '2D Plan ↗'),
+    toggleScenesBtn,
+    toggleRoomsBtn,
     toggleDrawerBtn);
+
+  let pendingUndoSnap = null;
+  const captureUndo = () => { pendingUndoSnap = store.snapshotLights(); };
 
   const livingDock = createLivingRoomDock({
     config,
     store,
-    toast: (msg, badge) => toast(msg, badge),
+    onBeforePreset: captureUndo,
+    toast: (msg, badge) => toast(msg, badge, {
+      actionLabel: 'Undo',
+      onAction: () => {
+        if (pendingUndoSnap) {
+          store.restoreSnapshot(pendingUndoSnap);
+          pendingUndoSnap = null;
+          toast('Undid last change');
+        }
+      },
+    }),
   });
 
   const panel = h('section.panel',
     navBar,
+    toolsDrawer,
     livingDock.el,
     scenes, rooms,
     h('div.list-head', listTitle,
@@ -440,7 +479,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     h('header.top',
       h('div.home', h('div.home-badge', icon('home', 17)),
         h('div', h('div.home-name', config.name), homeSub)),
-      aiBadge, cmdBtn, voiceBtn, kioskBtn, guestLockBtn, editPlanBtn, gear, power),
+      aiBadge, secCamBtn, cmdBtn, voiceBtn, kioskBtn, guestLockBtn, editPlanBtn, gear, power),
     tooltip, panel, sheet, toastEl);
   const card = h('div.card.booting', h('div.notch'), clip);
   if (isTouchDevice || localStorage.getItem('house.surfaceTouch') !== '0') {
@@ -448,6 +487,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   }
   if (localStorage.getItem('house.tabletLayout') !== '0') {
     card.classList.add('tablet-fullscreen');
+  }
+  if (localStorage.getItem('house.landscapeSplit') !== '0') {
+    card.classList.add('tablet-landscape');
   }
   root.replaceChildren(card);
 
@@ -504,7 +546,15 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const nodes = [];
     for (const s of config.scenes) {
       const b = h('button.scene', {
-        onclick: () => { haptic('medium'); store.applyScene(s.id); },
+        onclick: () => {
+          haptic('medium');
+          const snap = store.snapshotLights();
+          store.applyScene(s.id);
+          toast(`Scene: ${s.name}`, null, {
+            actionLabel: 'Undo',
+            onAction: () => { store.restoreSnapshot(snap); toast(`Undid "${s.name}"`); },
+          });
+        },
       }, icon(s.icon, 19), s.name);
       sceneButtons.set(s.id, b);
       nodes.push(b);
@@ -546,18 +596,36 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
   function bulk(on) {
     haptic('medium');
-    if (ui.room === 'all') { store.setAllLights(on); return; }
-    for (const l of config.lights) if (l.room === ui.room) store.setLight(l.id, { on });
+    const snap = store.snapshotLights();
+    if (ui.room === 'all') {
+      store.setAllLights(on);
+    } else {
+      for (const l of config.lights) if (l.room === ui.room) store.setLight(l.id, { on });
+    }
+    const label = ui.room === 'all' ? 'All lights' : roomName.get(ui.room);
+    toast(`${label}: ${on ? 'On' : 'Off'}`, null, {
+      actionLabel: 'Undo',
+      onAction: () => { store.restoreSnapshot(snap); toast('Restored previous lights'); },
+    });
   }
 
   function toggleEverything() {
     haptic('heavy');
+    const snap = store.snapshotLights();
     const anyOn = Object.values(state.lights).some((l) => l.on) || Object.values(state.acs).some((a) => a.on);
     if (anyOn) {
       store.setAllLights(false);
       for (const id of Object.keys(state.acs)) store.setAC(id, { on: false });
+      toast('Everything turned Off', null, {
+        actionLabel: 'Undo',
+        onAction: () => { store.restoreSnapshot(snap); toast('Restored previous lights'); },
+      });
     } else {
       store.setAllLights(true);
+      toast('All lights turned On', null, {
+        actionLabel: 'Undo',
+        onAction: () => { store.restoreSnapshot(snap); toast('Restored previous lights'); },
+      });
     }
   }
 
@@ -1029,11 +1097,13 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
     async function loadAndRender() {
       try {
-        const [data, autoRes] = await Promise.all([
+        const [data, autoRes, camRulesRes] = await Promise.all([
           call('schedules.list'),
           call('system.autostart').catch(() => ({ enabled: false })),
+          call('cameraRules.list').catch(() => ({ rules: [] })),
         ]);
         const list = data?.schedules || [];
+        const camRules = camRulesRes?.rules || [];
         const sun = data?.sun || { sunrise: '06:30', sunset: '18:45' };
         const modes = data?.modes || { circadian: false, awayMode: false };
         const sunriseAlarm = modes.sunriseAlarm || { enabled: false, time: '07:00', durationMin: 20, room: 'bedroom' };
@@ -1221,6 +1291,45 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
           },
         }, icon('plus', 15, 2.4), 'Add Schedule');
 
+        // 4. Camera Motion -> Light Automation Rules
+        const bootCams = window.__HOUSE_BOOT__?.cameras?.cameras || [];
+        const crCamSel = h('select.sheet-select',
+          h('option', { value: '*' }, 'Any Security Camera'),
+          ...bootCams.map((c) => h('option', { value: c.id }, `${c.name} (${c.room || c.ip})`)));
+        const crKindSel = h('select.sheet-select',
+          h('option', { value: 'any' }, 'Any Motion / AI Alert'),
+          h('option', { value: 'person' }, 'Person Detected'),
+          h('option', { value: 'vehicle' }, 'Vehicle / Car Detected'),
+          h('option', { value: 'pet' }, 'Pet Detected'));
+        const crActSel = h('select.sheet-select',
+          ...roomsWithLights.map((r) => h('option', { value: `room_on:${r.id}` }, `Turn On Room: ${r.name}`)),
+          ...config.scenes.map((s) => h('option', { value: `scene:${s.id}` }, `Scene: ${s.name}`)),
+          h('option', { value: 'flash_cue:' }, 'Pulse Notification Cue Light'),
+          h('option', { value: 'all_on:' }, 'Turn All Lights On'));
+        const crDarkCheck = h('input', { type: 'checkbox', checked: true });
+        const crAutoOffIn = h('input.sheet-input', { type: 'number', min: '0', max: '60', value: '5', placeholder: 'Auto-off mins' });
+        const addCamRuleBtn = h('button.pill.primary-pill', {
+          onclick: async () => {
+            const [act, tid] = crActSel.value.split(':');
+            const camName = crCamSel.options[crCamSel.selectedIndex].text.split(' (')[0];
+            const actName = crActSel.options[crActSel.selectedIndex].text;
+            await call('cameraRules.save', {
+              rule: {
+                name: `${camName} → ${actName}`,
+                enabled: true,
+                cameraId: crCamSel.value,
+                detectKind: crKindSel.value,
+                onlyAfterSunset: crDarkCheck.checked,
+                action: act,
+                targetId: tid || '',
+                autoOffMinutes: Number(crAutoOffIn.value) || 0,
+              },
+            });
+            toast(`Added camera rule: ${camName} → ${actName}`);
+            loadAndRender();
+          },
+        }, icon('video', 14), 'Add Camera Light Trigger');
+
         body.replaceChildren(
           h('div.sun-banner',
             h('span', icon('sun', 15), ` Sunrise: ${sun.sunrise}`),
@@ -1270,7 +1379,25 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
           h('div.field-label', h('span', 'Create New Schedule')),
           nameIn,
           h('div.sched-form-row', triggerSel, timeIn, actionSel),
-          addBtn
+          addBtn,
+          h('div.field-label', h('span', `Camera Motion → Light Triggers (${camRules.length})`)),
+          ...camRules.map((cr) => h(`div.sched-row${cr.enabled ? '.on' : ''}`,
+            h('div.sched-main',
+              h('b', cr.name),
+              h('span', `${cr.detectKind} · ${cr.onlyAfterSunset ? 'Night/Sunset only' : 'Anytime'}${cr.autoOffMinutes ? ` · auto-off ${cr.autoOffMinutes}m` : ''}`)),
+            h('div.sched-actions',
+              h(`button.pill.tiny${cr.enabled ? '.active' : ''}`, {
+                onclick: async () => { await call('cameraRules.toggle', { id: cr.id }); loadAndRender(); },
+              }, cr.enabled ? 'Active' : 'Paused'),
+              h('button.pill.tiny', {
+                onclick: async () => { await call('cameraRules.test', { id: cr.id }); toast(`Tested "${cr.name}"`); },
+              }, icon('play', 11), 'Test'),
+              h('button.pill.tiny.danger', {
+                onclick: () => guestPinLock.guard(async () => { await call('cameraRules.delete', { id: cr.id }); loadAndRender(); }),
+              }, icon('trash', 12))))),
+          h('div.sched-form-row', crCamSel, crKindSel, crActSel, crAutoOffIn),
+          h('label.field.check-inline', { style: { fontSize: '12px', display: 'flex', gap: '6px', alignItems: 'center' } }, crDarkCheck, h('span', 'Only trigger after sunset / night')),
+          addCamRuleBtn
         );
       } catch (e) {
         body.replaceChildren(h('div.sheet-note', `Could not load schedules: ${e.message}`));
@@ -1605,6 +1732,8 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       const soundOn = isTactileSoundEnabled();
       const touchSizing = card.classList.contains('surface-touch');
       const tabletFull = card.classList.contains('tablet-fullscreen');
+      const landscapeSplit = card.classList.contains('tablet-landscape');
+      const fadeMs = store.fadeDurationMs;
       const pinIn = h('input.sheet-input', {
         type: 'text',
         maxLength: 4,
@@ -1696,6 +1825,22 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
                 },
               }, tabletFull ? 'Full Tablet' : 'Compact Card'))),
 
+          h(`div.smart-mode-card${landscapeSplit ? '.on' : ''}`,
+            h('div.smart-mode-head',
+              icon('layers', 16),
+              h('div',
+                h('b', 'Surface Side-by-Side Split Layout'),
+                h('span', landscapeSplit ? '3D House on left · Lighting controls on right (best for 12.3" Surface)' : 'Classic stacked vertical layout')),
+              h(`button.pill.tiny${landscapeSplit ? '.active' : ''}`, {
+                onclick: () => {
+                  const next = !landscapeSplit;
+                  card.classList.toggle('tablet-landscape', next);
+                  localStorage.setItem('house.landscapeSplit', next ? '1' : '0');
+                  setTimeout(() => world?.resize?.(), 60);
+                  renderHub();
+                },
+              }, landscapeSplit ? 'Side-by-Side' : 'Stacked'))),
+
           h(`div.smart-mode-card${dprCap <= 1.4 ? '.on' : ''}`,
             h('div.smart-mode-head',
               icon('zap', 16),
@@ -1711,6 +1856,20 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
                 },
               }, dprCap <= 1.4 ? 'Balanced 1.35x' : 'Ultra 2.0x')))
         ),
+
+        h('div.field-label', h('span', 'Scene Crossfade Speed (Living Room Mood Transitions)')),
+        h('div.scene-icon-picker',
+          ...[
+            { ms: 0, label: 'Instant (0s)' },
+            { ms: 2000, label: 'Smooth (2s)' },
+            { ms: 5000, label: 'Cinema (5s)' },
+          ].map((f) => h(`button.pill.tiny${fadeMs === f.ms ? '.active' : ''}`, {
+            onclick: () => {
+              store.setFadeDurationMs(f.ms);
+              toast(`Scene transition set to ${f.label}`);
+              renderHub();
+            },
+          }, icon('sparkles', 12), f.label))),
 
         h('div.field-label', h('span', 'Ambient Living Room Clock & Weather Screensaver')),
         h('div.scene-icon-picker',
@@ -1773,10 +1932,31 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   /* ---------- Live Energy & Wattage Monitor Sheet ---------- */
 
   function energySheet() {
-    const sub = h('div.sheet-sub', 'Live wattage draw, room breakdown & monthly electricity cost estimator');
+    const sub = h('div.sheet-sub', 'Live wattage draw, 7-day kWh usage history & monthly cost estimator');
     let ratePerKwh = Number(localStorage.getItem('house.kwhRate') || 0.16);
     let avgHoursPerDay = Number(localStorage.getItem('house.avgHours') || 5);
     const body = h('div.sheet-body-scroll');
+    const histBox = h('div.energy-history-box', h('span.sheet-hint', 'Loading 7-day history…'));
+
+    function loadHistory() {
+      call('energy.history').then((res) => {
+        const days = res?.days || [];
+        const maxKwh = Math.max(0.05, ...days.map((d) => d.kwh || 0));
+        histBox.replaceChildren(
+          h('div.field-label',
+            h('span', 'Actual Logged Usage — Last 7 Days'),
+            h('span', `Today: ${(res?.todayKwh ?? 0).toFixed(2)} kWh · 7d: ${(res?.weekKwh ?? 0).toFixed(2)} kWh ($${((res?.weekKwh || 0) * ratePerKwh).toFixed(2)})`)),
+          h('div.energy-chart', ...days.map((d) => {
+            const pct = Math.max(6, Math.round(((d.kwh || 0) / maxKwh) * 100));
+            return h('div.energy-day-col', { title: `${d.date}: ${d.kwh.toFixed(3)} kWh ($${(d.kwh * ratePerKwh).toFixed(2)})` },
+              h('small.energy-day-val', d.kwh >= 0.01 ? d.kwh.toFixed(2) : '0'),
+              h('div.energy-day-track', h('div.energy-day-fill', { style: { height: `${pct}%` } })),
+              h('span.energy-day-lbl', d.label));
+          }))
+        );
+      }).catch(() => { histBox.replaceChildren(); });
+    }
+    loadHistory();
 
     function renderEnergy() {
       const totalWatts = computeActiveWatts();
@@ -1806,6 +1986,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
           ratePerKwh = Math.max(0.01, Number(ev.target.value) || 0.16);
           localStorage.setItem('house.kwhRate', String(ratePerKwh));
           renderEnergy();
+          loadHistory();
         },
       });
 
@@ -1823,6 +2004,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
           h('div.energy-kpi', h('small', 'Live Draw'), h('b', `${totalWatts} W`)),
           h('div.energy-kpi', h('small', 'Est. Monthly'), h('b', `${monthlyKwh.toFixed(1)} kWh`)),
           h('div.energy-kpi', h('small', 'Est. Cost / Mo'), h('b', `$${monthlyCost.toFixed(2)}`))),
+        histBox,
         h('div.field-label', h('span', 'Room Power Breakdown')),
         ...roomRows.map((r) => {
           const pct = r.max > 0 ? Math.min(100, Math.round((r.watts / r.max) * 100)) : 0;
@@ -2294,12 +2476,47 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     card.style.setProperty('--mood', m);
   }
 
-  function toast(text, ai = null) {
-    toastEl.replaceChildren(...(ai ? [h('span.toast-ai', icon('sparkles', 13, 2.2), ai), h('span', text)] : [text]));
+  let pipEl = null;
+  function openCameraPip(target) {
+    if (!target) return;
+    if (pipEl) { pipEl.remove(); pipEl = null; }
+    const camId = target.cameraId || target.id || '';
+    const title = target.name || camId || 'Live Camera';
+    const src = `${location.pathname}?mode=cameras&embed=1&theme=midnight${camId ? `&cam=${encodeURIComponent(camId)}` : ''}`;
+    pipEl = h('div.camera-pip-card',
+      h('div.camera-pip-head',
+        icon('video', 14),
+        h('b', title),
+        h('button.pill.tiny', {
+          onclick: () => { location.href = `${location.pathname}?mode=cameras${camId ? `&cam=${encodeURIComponent(camId)}` : ''}`; },
+        }, 'Full'),
+        h('button.round.tiny', {
+          'aria-label': 'Close camera popup',
+          onclick: () => { pipEl?.remove(); pipEl = null; },
+        }, icon('close', 13))),
+      h('iframe.camera-pip-frame', { src, allow: 'autoplay; fullscreen; microphone' }));
+    clip.append(pipEl);
+  }
+
+  function toast(text, ai = null, opts = null) {
+    const actionBtn = opts?.actionLabel && opts?.onAction
+      ? h('button.toast-undo-btn', {
+        onclick: () => {
+          toastEl.classList.remove('show', 'has-undo');
+          clearTimeout(toastEl.timer);
+          opts.onAction();
+        },
+      }, opts.actionLabel)
+      : null;
+    toastEl.replaceChildren(
+      ...(ai ? [h('span.toast-ai', icon('sparkles', 13, 2.2), ai), h('span', text)] : [h('span', text)]),
+      ...(actionBtn ? [actionBtn] : [])
+    );
     toastEl.classList.toggle('ai', Boolean(ai));
+    toastEl.classList.toggle('has-undo', Boolean(actionBtn));
     toastEl.classList.add('show');
     clearTimeout(toastEl.timer);
-    toastEl.timer = setTimeout(() => toastEl.classList.remove('show'), 3200);
+    toastEl.timer = setTimeout(() => toastEl.classList.remove('show', 'has-undo'), actionBtn ? 5500 : 3200);
   }
 
   store.on(() => update());
@@ -2333,6 +2550,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     closeSheet,
     selectRoom,
     toggleLight,
+    openCameraPip,
     get room() { return ui.room; },
     setNotch(x) { card.style.setProperty('--notch-x', `${x}px`); },
     setAgentLive(live) { aiBadge.hidden = !live; },
