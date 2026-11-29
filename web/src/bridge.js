@@ -22,7 +22,10 @@ export const isNative = Boolean(handler) || webBackend;
 export const isWebBackend = webBackend;
 
 // 'ios' inside the iPhone app (or with ?platform=ios in a browser, or auto-detected on mobile phones).
-const isMobileBrowser = typeof navigator !== 'undefined' && /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent);
+const isMobileBrowser = typeof navigator !== 'undefined' && (
+  /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent)
+  || (navigator.maxTouchPoints > 0 && typeof window !== 'undefined' && Math.min(window.innerWidth, window.innerHeight) <= 500)
+);
 export const platform = new URLSearchParams(location.search).get('platform')
   || (isMobileBrowser ? 'ios' : null)
   || window.__HOUSE_BOOT__?.platform

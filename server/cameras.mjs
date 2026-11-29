@@ -2115,13 +2115,17 @@ export class CameraService {
 
   async scanLan() {
     const arpText = await new Promise((resolve) => execFile('arp', ['-a'], { timeout: 4000 }, (_e, stdout) => resolve(stdout || '')));
+    const neighText = process.platform === 'linux'
+      ? await new Promise((resolve) => execFile('ip', ['neigh'], { timeout: 4000 }, (_e, stdout) => resolve(stdout || '')))
+      : '';
     const found = [];
     const seen = new Set();
-    for (const line of arpText.split(/\r?\n/)) {
-      const m = line.match(/(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})/i);
-      if (!m) continue;
-      const ip = m[1];
-      const mac = m[2].replace(/-/g, ':').toLowerCase();
+    for (const line of `${arpText}\n${neighText}`.split(/\r?\n/)) {
+      const ipM = line.match(/(\d{1,3}(?:\.\d{1,3}){3})/);
+      const macM = line.match(/([0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})/i);
+      if (!ipM || !macM) continue;
+      const ip = ipM[1];
+      const mac = macM[1].replace(/-/g, ':').toLowerCase();
       if (!mac.startsWith('68:ee:4b:') || seen.has(ip)) continue;
       seen.add(ip);
       found.push({

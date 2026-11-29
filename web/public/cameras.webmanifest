@@ -1,0 +1,26 @@
+{
+  "id": "/cameras",
+  "name": "House Cameras",
+  "short_name": "Cameras",
+  "description": "24/7 Local Security Cameras, Live View, Two-Way Audio, Siren, Playback & AI Alerts",
+  "start_url": "/cameras",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0e1a",
+  "theme_color": "#0a0e1a",
+  "icons": [
+    {
+      "src": "/cameras-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/cameras-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
