@@ -17,6 +17,7 @@ import {
   createWakeAndKioskManager, createBatteryMonitor, createStandbyScreensaver,
   createLivingRoomDock, createWalkthroughTouchPad, createGuestPinLock,
 } from './surfaceHub.js';
+import { dashboardButton } from '../hub.js';
 
 const MODE_LABEL = { cool: 'Cool', heat: 'Heat', dry: 'Dry', fan: 'Fan', auto: 'Auto' };
 const FAN_LABEL = { auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High', turbo: 'Turbo' };
@@ -137,11 +138,12 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     openEditor: () => { location.href = `${location.pathname}?mode=editor`; },
   }, (st) => {
     voiceBtn.classList.toggle('on', Boolean(st.active));
+    voiceDrawerBtn.classList.toggle('active', Boolean(st.active));
     if (st.message) toast(st.message);
   });
 
   const power = h('button.round.power', { title: 'Everything on / off', 'aria-label': 'Toggle everything', onclick: toggleEverything }, icon('power', 21, 2.2));
-  const voiceBtn = h('button.round.voice-btn', {
+  const voiceBtn = h('button.round.voice-btn.header-desktop-only', {
     title: 'Voice Control — speak a natural command (e.g. "Kitchen Island 50%", "All lights off")',
     'aria-label': 'Voice Control',
     onclick: () => { haptic('light'); voiceCtrl.toggle(); },
@@ -151,12 +153,12 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     'aria-label': 'Command Palette',
     onclick: () => { haptic('light'); openSheet({ kind: 'commandPalette' }); },
   }, icon('search', 16));
-  const kioskBtn = h('button.round', {
+  const kioskBtn = h('button.round.header-desktop-only', {
     title: 'Toggle Surface Fullscreen Kiosk Mode + Screen Wake Lock',
     'aria-label': 'Fullscreen Kiosk Mode',
     onclick: () => wakeKiosk.toggleFullscreen(),
   }, icon('maximize', 15));
-  const guestLockBtn = h('button.round', {
+  const guestLockBtn = h('button.round.header-desktop-only', {
     title: 'Guest / Kids Mode Lock (protects 2D Editor & Settings with 4-digit PIN)',
     'aria-label': 'Guest Lock',
     onclick: () => guestPinLock.toggleLock(),
@@ -166,7 +168,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     'aria-label': 'Security Cameras',
     onclick: () => { haptic('medium'); location.href = `${location.pathname}?mode=cameras`; },
   }, icon('video', 16));
-  const editPlanBtn = h('button.round', {
+  const editPlanBtn = h('button.round.header-desktop-only', {
     title: 'Open 2D Floor Plan Editor',
     'aria-label': 'Open 2D Floor Plan Editor',
     onclick: () => guestPinLock.guard(() => { location.href = `${location.pathname}?mode=editor`; }),
@@ -340,6 +342,16 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     },
   }, 'Sync');
 
+  const voiceDrawerBtn = h('button.pill.tiny', {
+    title: 'Voice Control — speak a natural command (e.g. "Kitchen Island 50%", "All lights off")',
+    onclick: () => { haptic('light'); voiceCtrl.toggle(); },
+  }, icon('mic', 12), 'Voice');
+
+  const guestLockDrawerBtn = h('button.pill.tiny', {
+    title: 'Guest / Kids Mode Lock (protects 2D Editor & Settings with 4-digit PIN)',
+    onclick: () => guestPinLock.toggleLock(),
+  }, icon('unlock', 12), 'Guest Lock');
+
   const toggleDrawerBtn = h('button.pill.tiny', {
     onclick: () => {
       panelMinimized = !panelMinimized;
@@ -397,6 +409,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     kioskBtn.replaceChildren(icon(wakeKiosk.isFullscreen ? 'minimize' : 'maximize', 15));
     guestLockBtn.classList.toggle('on', guestPinLock.locked);
     guestLockBtn.replaceChildren(icon(guestPinLock.locked ? 'lock' : 'unlock', 15));
+    voiceDrawerBtn.classList.toggle('active', voiceBtn.classList.contains('on'));
+    guestLockDrawerBtn.classList.toggle('active', guestPinLock.locked);
+    guestLockDrawerBtn.replaceChildren(icon(guestPinLock.locked ? 'lock' : 'unlock', 12), guestPinLock.locked ? 'PIN Locked' : 'Guest Lock');
     surfaceHubBtn.classList.toggle('active', wakeKiosk.wakeActive || wakeKiosk.isFullscreen);
     walkTouchPad.sync();
   }
@@ -418,7 +433,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
   const navBar = h('div.panel-nav-toggles',
     camerasPill,
-    surfaceHubBtn,
+    ...(!isPhone ? [surfaceHubBtn] : []),
     batteryPill,
     energyBtn,
     schedulesBtn,
@@ -426,6 +441,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     h('button.pill.tiny', { onclick: () => guestPinLock.guard(() => { location.href = `${location.pathname}?mode=editor`; }) }, '2D Plan ↗'));
 
   const toolsDrawer = h('div.panel-tools-drawer',
+    ...(isPhone ? [surfaceHubBtn] : []),
+    voiceDrawerBtn,
+    guestLockDrawerBtn,
     walkBtn,
     cutawayBtn,
     skyBtn,
@@ -459,15 +477,56 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     }),
   });
 
+  let mobileExpanded = false;
+  let justDraggedAt = 0;
+  const grabberLabel = h('span.grabber-label', 'Expand Controls');
+  const setMobileExpanded = (next) => {
+    mobileExpanded = Boolean(next);
+    card.classList.toggle('mobile-panel-expanded', mobileExpanded);
+    grabberLabel.textContent = mobileExpanded ? 'Show 3D House' : 'Expand Controls';
+    setTimeout(() => world?.resize(), 260);
+  };
+  const mobileGrabber = h('button.mobile-sheet-grabber', {
+    type: 'button',
+    'aria-label': 'Expand or collapse controls panel',
+    onclick: () => {
+      if (Date.now() - justDraggedAt < 250) return;
+      haptic('tick');
+      setMobileExpanded(!mobileExpanded);
+    },
+    onpointerdown: (ev) => {
+      const startY = ev.clientY;
+      const onMove = (m) => {
+        const dy = m.clientY - startY;
+        if (Math.abs(dy) > 24) {
+          justDraggedAt = Date.now();
+          setMobileExpanded(dy < 0);
+          cleanup();
+        }
+      };
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+      };
+      window.addEventListener('pointermove', onMove, { passive: true });
+      window.addEventListener('pointerup', cleanup, { once: true });
+      window.addEventListener('pointercancel', cleanup, { once: true });
+    },
+  }, h('span.grabber-pill'), grabberLabel);
+
+  const listHead = h('div.list-head', listTitle,
+    collapseAllBtn,
+    h('button.pill', { onclick: () => bulk(true) }, 'All on'),
+    h('button.pill', { onclick: () => bulk(false) }, 'All off'));
+
   const panel = h('section.panel',
+    mobileGrabber,
     navBar,
     toolsDrawer,
     livingDock.el,
     scenes, rooms,
-    h('div.list-head', listTitle,
-      collapseAllBtn,
-      h('button.pill', { onclick: () => bulk(true) }, 'All on'),
-      h('button.pill', { onclick: () => bulk(false) }, 'All off')),
+    listHead,
     h('div.devices', grid));
   const sheet = h('section.sheet.hidden');
   sheet.inert = true;
@@ -477,18 +536,19 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     h('div.stage', canvas),
     h('div.tint'),
     h('header.top',
+      dashboardButton(),
       h('div.home', h('div.home-badge', icon('home', 17)),
-        h('div', h('div.home-name', config.name), homeSub)),
+        h('div.home-meta', h('div.home-name', config.name), homeSub)),
       aiBadge, secCamBtn, cmdBtn, voiceBtn, kioskBtn, guestLockBtn, editPlanBtn, gear, power),
     tooltip, panel, sheet, toastEl);
   const card = h('div.card.booting', h('div.notch'), clip);
-  if (isTouchDevice || localStorage.getItem('house.surfaceTouch') !== '0') {
+  if (!isPhone && (isTouchDevice || localStorage.getItem('house.surfaceTouch') !== '0')) {
     card.classList.add('surface-touch');
   }
-  if (localStorage.getItem('house.tabletLayout') !== '0') {
+  if (!isPhone && localStorage.getItem('house.tabletLayout') !== '0') {
     card.classList.add('tablet-fullscreen');
   }
-  if (localStorage.getItem('house.landscapeSplit') !== '0') {
+  if (!isPhone && localStorage.getItem('house.landscapeSplit') !== '0') {
     card.classList.add('tablet-landscape');
   }
   root.replaceChildren(card);
@@ -587,6 +647,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     layoutTiles();
     update();
     roomButtons.get(id)?.b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    if (id !== 'all' && (isPhone || window.innerWidth <= 680)) {
+      requestAnimationFrame(() => listHead.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    }
     onFocus(id === 'all' ? null : { kind: 'room', id });
   }
 

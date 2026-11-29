@@ -297,8 +297,6 @@ export function createLivingRoomDock({ config, store, toast, onBeforePreset }) {
   };
 
   const el = h('div.surface-quick-dock',
-    h('button.dock-btn', { onclick: () => { haptic('medium'); location.href = `${location.pathname}?mode=cameras`; }, title: 'Open Security Cameras Live View & 24/7 NVR' },
-      icon('video', 15), h('span', 'Cameras')),
     h('button.dock-btn', { onclick: () => applyPreset('movie'), title: 'Dim living room for watching TV or movies' },
       icon('tv', 15), h('span', 'Movie Glow')),
     h('button.dock-btn', { onclick: () => applyPreset('cozy'), title: 'Warm 2400K cozy living room lighting' },
