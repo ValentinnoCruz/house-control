@@ -174,6 +174,8 @@ export async function bootEditor(root) {
 
   const collapsedGroups = new Set();
   const collapsedFurnGroups = new Set();
+  const collapsedRoomFolders = new Set();
+  let sidebarMode = localStorage.getItem('house.editor.sidebarMode') === 'type' ? 'type' : 'room';
   const undo = [];
   const redo = [];
   const tuya = {
@@ -346,7 +348,7 @@ export async function bootEditor(root) {
   function render3DEditBar() {
     const kind = sel.kind;
     const item = sel.index != null ? doc[KEYS[kind]]?.[sel.index] : null;
-    const hasSelectedItem = Boolean(item && ['furniture', 'light', 'room', 'ac'].includes(kind));
+    const hasSelectedItem = Boolean(item && ['furniture', 'light', 'room', 'ac', 'camera', 'opening'].includes(kind));
     if (!edit3D && previewSize !== 'full' && !hasSelectedItem) {
       previewEditBar.replaceChildren();
       previewEditBar.hidden = true;
@@ -356,20 +358,24 @@ export async function bootEditor(root) {
     if (!hasSelectedItem) {
       previewEditBar.replaceChildren(
         h('span.pe-hint', edit3D
-          ? '3D Edit Active: Tap any furniture or light in 3D to select, drag across the floor to move, or drag empty space to orbit.'
-          : 'Tap "3D Edit: OFF" above to enable dragging objects directly inside 3D.')
+          ? '3D Edit Active: Tap any furniture, door, wall, or light in 3D to highlight & edit.'
+          : 'Click any item in 3D or the list to highlight it. Tap "3D Edit: OFF" above to drag in 3D.')
       );
       return;
     }
     const label = kind === 'furniture'
       ? (item.name || FURNITURE_LABELS[item.type] || item.type)
-      : (item.name || item.id);
+      : kind === 'opening'
+        ? openingDisplayName(item)
+        : (kind === 'room' && sel.wallSide)
+          ? `${item.name || item.id} · ${sel.wallSide[0].toUpperCase()}${sel.wallSide.slice(1)} Wall`
+          : (item.name || item.id);
 
     const controls = [
       h('span.pe-title', label, item.group ? h('small.pe-group', ` (${item.group})`) : null),
     ];
 
-    if (kind === 'furniture' || kind === 'light') {
+    if (kind === 'furniture' || kind === 'light' || kind === 'camera') {
       controls.push(
         h('button.pe-btn', {
           title: 'Rotate -45°',
@@ -381,6 +387,28 @@ export async function bootEditor(root) {
           disabled: Boolean(item.locked),
           onclick: () => { snapshot(); item.rot = ((item.rot || 0) + 45) % 360; touch(); },
         }, '+45°')
+      );
+    }
+
+    if (kind === 'opening') {
+      const len = fix(Math.hypot(item.to[0] - item.from[0], item.to[1] - item.from[1]));
+      controls.push(h('span.pe-dim', `${len} m`));
+      if (item.type === 'door' || item.type === 'garageDoor') {
+        controls.push(
+          h('button.pe-btn', {
+            title: 'Test opening or closing this door in 3D',
+            onclick: () => world?.toggleDoorByOpening?.(sel.index),
+          }, icon('door', 13), 'Test Open/Close')
+        );
+      }
+    }
+
+    if (kind === 'room' && sel.wallSide) {
+      controls.push(
+        h(`button.pe-btn${item.fullWalls ? '.active' : ''}`, {
+          title: 'Keep this room’s walls full height even on camera-facing sides',
+          onclick: () => { snapshot(); item.fullWalls = !item.fullWalls; touch(); },
+        }, item.fullWalls ? 'Full Walls: ON' : 'Full Walls')
       );
     }
 
@@ -516,6 +544,68 @@ export async function bootEditor(root) {
     schedulePreview();
   }
 
+  function sync3DSelection() {
+    if (!world?.setSelection) return;
+    if (sel.kind === 'furniture' && sel.index != null) {
+      const extras = [...multiSel]
+        .filter((idx) => idx !== sel.index)
+        .map((idx) => ({ kind: 'furniture', index: idx }));
+      world.setSelection({ kind: 'furniture', index: sel.index }, extras);
+      return;
+    }
+    if (sel.kind === 'multi-furniture') {
+      world.setSelection(null, [...multiSel].map((idx) => ({ kind: 'furniture', index: idx })));
+      return;
+    }
+    if (sel.kind === 'light') {
+      const l = doc.lights[sel.index];
+      world.setSelection(l ? { kind: 'light', id: l.id } : null);
+      return;
+    }
+    if (sel.kind === 'ac') {
+      const a = doc.acs[sel.index];
+      world.setSelection(a ? { kind: 'ac', id: a.id } : null);
+      return;
+    }
+    if (sel.kind === 'camera') {
+      const c = (doc.cameras || [])[sel.index];
+      world.setSelection(c ? { kind: 'camera', id: c.id, cameraId: c.cameraId } : null);
+      return;
+    }
+    if (sel.kind === 'opening' && sel.index != null) {
+      world.setSelection({ kind: 'opening', index: sel.index });
+      return;
+    }
+    if (sel.kind === 'room') {
+      const r = doc.rooms[sel.index];
+      if (!r) { world.setSelection(null); return; }
+      if (sel.wallIndex != null) {
+        world.setSelection({ kind: 'wall', wallIndex: sel.wallIndex, id: r.id });
+      } else {
+        world.setSelection({ kind: 'room', id: r.id });
+      }
+      return;
+    }
+    world.setSelection(null);
+  }
+
+  function revealSelectedInSidebar() {
+    if (!sel || sel.kind === 'home' || sel.kind === 'connections' || sel.kind === 'service') return;
+    const item = sel.index != null ? doc[KEYS[sel.kind]]?.[sel.index] : null;
+    if (sidebarMode === 'room') {
+      let rid = null;
+      if (sel.kind === 'room') rid = item?.id || null;
+      else if (item) rid = roomForKindItem(sel.kind, item)?.id || '__unassigned__';
+      if (rid) collapsedRoomFolders.delete(rid);
+    } else {
+      collapsedGroups.delete(sel.kind);
+      if (item) {
+        const rid = sel.kind === 'room' ? item.id : (roomForKindItem(sel.kind, item)?.id || '__unassigned__');
+        if (rid) collapsedRoomFolders.delete(`${sel.kind}:${rid}`);
+      }
+    }
+  }
+
   function select(next, { keepMulti = false } = {}) {
     if (!keepMulti && next.kind !== 'multi-furniture') {
       multiSel.clear();
@@ -523,10 +613,15 @@ export async function bootEditor(root) {
     }
     sel = next;
     lastSnapshotKey = null;
+    revealSelectedInSidebar();
     renderSidebar();
+    if (next.kind !== 'home') {
+      requestAnimationFrame(() => sidebar.querySelector('.row.active, .room-folder.active')?.scrollIntoView({ block: 'nearest' }));
+    }
     renderPlan();
     renderInspector();
     render3DEditBar();
+    sync3DSelection();
   }
 
   function toast(text, bad = false) {
@@ -585,11 +680,26 @@ export async function bootEditor(root) {
     try {
       world = createWorld(canvas, valid, previewStore(valid), {
         editable: edit3D,
+        selectable: true,
         onHover() {},
         onPick(t) {
-          if (!t) return;
+          if (!t) { select({ kind: 'home' }); return; }
           if (t.kind === 'furniture') {
             if (doc.furniture[t.index]) select({ kind: 'furniture', index: t.index });
+            return;
+          }
+          if (t.kind === 'opening') {
+            if (doc.openings[t.index]) select({ kind: 'opening', index: t.index });
+            return;
+          }
+          if (t.kind === 'wall') {
+            const roomIdx = doc.rooms.findIndex((r) => r.id === t.roomId);
+            if (roomIdx >= 0) select({ kind: 'room', index: roomIdx, wallIndex: t.wallIndex, wallSide: t.side });
+            return;
+          }
+          if (t.kind === 'camera') {
+            const cIdx = (doc.cameras || []).findIndex((c) => c.id === t.id || (t.cameraId && c.cameraId === t.cameraId));
+            if (cIdx >= 0) select({ kind: 'camera', index: cIdx });
             return;
           }
           const list = doc[KEYS[t.kind]];
@@ -667,6 +777,7 @@ export async function bootEditor(root) {
       world.setCutawayMode?.(cutaway3D);
       if (prevCam) world.setCameraState(prevCam);
       world.setRunning(true);
+      sync3DSelection();
       const w = world;
       new ResizeObserver(() => { if (world === w) w.resize(); }).observe(canvas);
     } catch (e) {
@@ -674,32 +785,131 @@ export async function bootEditor(root) {
     }
   }
 
-  /* ---------- sidebar ---------- */
-
-  function rowLabel(kind, item) {
-    if (kind === 'room') return [item.name || item.id, `${fix(item.rect[2])} × ${fix(item.rect[3])} m`];
-    if (kind === 'light') return [item.name || item.id, `${roomName(item.room)} · ${item.type}${item.disabled ? ' · disabled' : ''}`];
-    if (kind === 'ac') return [item.name || item.id, `${roomName(item.room)} · ${item.wall} wall`];
-    if (kind === 'camera') return [item.name || item.id, `${roomName(item.room)} · ${item.cameraId || 'Unlinked'}`];
-    if (kind === 'furniture') {
-      const [w, d] = footprint(item);
-      const title = item.name || FURNITURE_LABELS[item.type] || item.type;
-      const room = roomName(roomAt(item.pos)?.id) || '—';
-      return [title, `${room} · ${fix(w)}×${fix(d)}m`];
-    }
-    if (kind === 'opening') return [item.type || 'door', `${fix(Math.hypot(item.to[0] - item.from[0], item.to[1] - item.from[1]))} m`];
-    return [item.name || item.id, `${Object.keys(item.lights || {}).length} rules`];
-  }
+  /* ---------- sidebar (By Room + By Type) ---------- */
 
   const roomName = (id) => doc.rooms.find((r) => r.id === id)?.name || id || '';
   const roomAt = ([x, z]) => doc.rooms.find((r) => x >= r.rect[0] && x <= r.rect[0] + r.rect[2] && z >= r.rect[1] && z <= r.rect[1] + r.rect[3]);
 
-  function renderItemRow(kind, item, index) {
-    const [name, sub] = rowLabel(kind, item);
+  function openingDisplayName(item) {
+    return ({ door: 'Door', garageDoor: 'Garage Door', window: 'Window', open: 'Archway' }[item?.type] || item?.type || 'Door');
+  }
+
+  function roomForFurniture(item) {
+    if (!item || !Array.isArray(item.pos)) return null;
+    const exact = roomAt(item.pos);
+    if (exact) return exact;
+    const [x, z] = item.pos;
+    let best = null;
+    let bestDist = 0.55;
+    for (const r of doc.rooms) {
+      const cx = clamp(x, r.rect[0], r.rect[0] + r.rect[2]);
+      const cz = clamp(z, r.rect[1], r.rect[1] + r.rect[3]);
+      const d = Math.hypot(x - cx, z - cz);
+      if (d < bestDist) {
+        bestDist = d;
+        best = r;
+      }
+    }
+    return best;
+  }
+
+  function roomsTouchingOpening(o) {
+    if (!o || !Array.isArray(o.from) || !Array.isArray(o.to) || !doc.rooms.length) {
+      return { primaryRoom: null, otherRoom: null, isExterior: true };
+    }
+    const alongX = Math.abs(o.to[1] - o.from[1]) <= Math.abs(o.to[0] - o.from[0]);
+    const oa = alongX ? Math.min(o.from[0], o.to[0]) : Math.min(o.from[1], o.to[1]);
+    const ob = alongX ? Math.max(o.from[0], o.to[0]) : Math.max(o.from[1], o.to[1]);
+    const c = alongX ? (o.from[1] + o.to[1]) / 2 : (o.from[0] + o.to[0]) / 2;
+    const touching = [];
+
+    for (const r of doc.rooms) {
+      const [rx, rz, rw, rd] = r.rect;
+      const rSpanA = alongX ? rx : rz;
+      const rSpanB = alongX ? rx + rw : rz + rd;
+      const overlap = Math.min(ob, rSpanB) - Math.max(oa, rSpanA);
+      if (overlap <= 0.08) continue;
+      const e1 = alongX ? rz : rx;
+      const e2 = alongX ? rz + rd : rx + rw;
+      if (Math.min(Math.abs(c - e1), Math.abs(c - e2)) <= 0.18) touching.push(r);
+    }
+
+    if (touching.length >= 2) {
+      const ranked = [...touching].sort((a, b) => {
+        const aPass = /hall|corridor|entry|foyer/i.test(a.id + ' ' + a.name) ? 1 : 0;
+        const bPass = /hall|corridor|entry|foyer/i.test(b.id + ' ' + b.name) ? 1 : 0;
+        return aPass - bPass;
+      });
+      return { primaryRoom: ranked[0], otherRoom: ranked[1], isExterior: false };
+    }
+    if (touching.length === 1) {
+      return { primaryRoom: touching[0], otherRoom: null, isExterior: true };
+    }
+    const mx = (o.from[0] + o.to[0]) / 2;
+    const mz = (o.from[1] + o.to[1]) / 2;
+    let nearest = doc.rooms[0];
+    let bestD = Infinity;
+    for (const r of doc.rooms) {
+      const cx = clamp(mx, r.rect[0], r.rect[0] + r.rect[2]);
+      const cz = clamp(mz, r.rect[1], r.rect[1] + r.rect[3]);
+      const d = Math.hypot(mx - cx, mz - cz);
+      if (d < bestD) { bestD = d; nearest = r; }
+    }
+    return { primaryRoom: bestD <= 1.2 ? nearest : null, otherRoom: null, isExterior: true };
+  }
+
+  function roomForKindItem(kind, item) {
+    if (!item) return null;
+    if (kind === 'light' || kind === 'ac' || kind === 'camera') {
+      return doc.rooms.find((r) => r.id === item.room) || (Array.isArray(item.pos) ? roomAt(item.pos) : null);
+    }
+    if (kind === 'furniture') return roomForFurniture(item);
+    if (kind === 'opening') return roomsTouchingOpening(item).primaryRoom;
+    return null;
+  }
+
+  function rowLabel(kind, item, { hideRoom = false } = {}) {
+    if (kind === 'room') return [item.name || item.id, `${fix(item.rect[2])} × ${fix(item.rect[3])} m`];
+    if (kind === 'light') {
+      const prefix = hideRoom ? '' : `${roomName(item.room)} · `;
+      return [item.name || item.id, `${prefix}${item.type}${item.disabled ? ' · disabled' : ''}`];
+    }
+    if (kind === 'ac') {
+      const prefix = hideRoom ? '' : `${roomName(item.room)} · `;
+      return [item.name || item.id, `${prefix}${item.wall} wall`];
+    }
+    if (kind === 'camera') {
+      const prefix = hideRoom ? '' : `${roomName(item.room)} · `;
+      return [item.name || item.id, `${prefix}${item.cameraId || 'Unlinked'}`];
+    }
+    if (kind === 'furniture') {
+      const [w, d] = footprint(item);
+      const title = item.name || FURNITURE_LABELS[item.type] || item.type;
+      const room = roomForFurniture(item);
+      const grp = item.group ? ` · ${item.group}` : '';
+      const prefix = hideRoom ? '' : `${room ? room.name : 'Unassigned'} · `;
+      return [title, `${prefix}${fix(w)}×${fix(d)}m${grp}`];
+    }
+    if (kind === 'opening') {
+      const len = fix(Math.hypot(item.to[0] - item.from[0], item.to[1] - item.from[1]));
+      const info = roomsTouchingOpening(item);
+      const peer = info.otherRoom
+        ? `↔ ${info.otherRoom.name}`
+        : (info.primaryRoom ? 'Exterior' : 'Unassigned');
+      const prefix = hideRoom
+        ? `${peer} · `
+        : `${info.primaryRoom ? info.primaryRoom.name : 'Exterior'}${info.otherRoom ? ` ↔ ${info.otherRoom.name}` : ''} · `;
+      return [openingDisplayName(item), `${prefix}${len} m`];
+    }
+    return [item.name || item.id, `${Object.keys(item.lights || {}).length} rules`];
+  }
+
+  function renderItemRow(kind, item, index, opts = {}) {
+    const [name, sub] = rowLabel(kind, item, opts);
     const active = sel.kind === kind && sel.index === index;
     const canLock = ['room', 'light', 'ac', 'camera', 'furniture', 'opening'].includes(kind);
     const isLight = kind === 'light';
-    return h(`div.row${active ? '.active' : ''}${item.disabled ? '.is-disabled' : ''}${item.locked ? '.is-locked' : ''}`, {
+    return h(`div.row${opts.indented ? '.grouped-row' : ''}${active ? '.active' : ''}${item.disabled ? '.is-disabled' : ''}${item.locked ? '.is-locked' : ''}`, {
       role: 'button',
       tabindex: 0,
       onclick: () => select({ kind, index }),
@@ -736,114 +946,273 @@ export async function bootEditor(root) {
       }, icon('close', 13, 2.4)));
   }
 
+  function partitionByRoom(kind, items) {
+    const map = new Map();
+    for (const r of doc.rooms) map.set(r.id, []);
+    const unassigned = [];
+    items.forEach((item, index) => {
+      const rm = roomForKindItem(kind, item);
+      if (rm && map.has(rm.id)) map.get(rm.id).push({ item, index });
+      else unassigned.push({ item, index });
+    });
+    return { map, unassigned };
+  }
+
+  function renderSidebarByRoom(nodes) {
+    const partByKind = {
+      light: partitionByRoom('light', doc.lights),
+      ac: partitionByRoom('ac', doc.acs),
+      camera: partitionByRoom('camera', doc.cameras || []),
+      furniture: partitionByRoom('furniture', doc.furniture),
+      opening: partitionByRoom('opening', doc.openings),
+    };
+
+    const categories = [
+      { kind: 'light', title: 'Lights', iconName: 'bright' },
+      { kind: 'opening', title: 'Doors & Windows', iconName: 'door' },
+      { kind: 'furniture', title: 'Furniture', iconName: 'layers' },
+      { kind: 'ac', title: 'ACs', iconName: 'ac' },
+      { kind: 'camera', title: 'Cameras', iconName: 'video' },
+    ];
+
+    const renderRoomBlock = (room, roomIdx, roomIdKey, title, subText) => {
+      const bucketItems = [];
+      for (const c of categories) {
+        const list = room ? (partByKind[c.kind].map.get(room.id) || []) : partByKind[c.kind].unassigned;
+        for (const entry of list) bucketItems.push({ kind: c.kind, ...entry });
+      }
+      if (!room && !bucketItems.length) return;
+
+      const isClosed = collapsedRoomFolders.has(roomIdKey);
+      const isRoomSel = room && sel.kind === 'room' && sel.index === roomIdx;
+      const allLocked = bucketItems.length > 0 && bucketItems.every((x) => x.item.locked) && (!room || room.locked);
+
+      nodes.push(h(`div.room-folder${isRoomSel ? '.active' : ''}`, {
+        onclick: () => {
+          if (room) {
+            if (isRoomSel) {
+              if (collapsedRoomFolders.has(roomIdKey)) collapsedRoomFolders.delete(roomIdKey);
+              else collapsedRoomFolders.add(roomIdKey);
+              renderSidebar();
+            } else {
+              select({ kind: 'room', index: roomIdx });
+            }
+          } else {
+            if (collapsedRoomFolders.has(roomIdKey)) collapsedRoomFolders.delete(roomIdKey);
+            else collapsedRoomFolders.add(roomIdKey);
+            renderSidebar();
+          }
+        },
+      },
+        h('button.row-icon.folder-chevron', {
+          type: 'button',
+          title: isClosed ? `Expand ${title}` : `Collapse ${title}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            if (collapsedRoomFolders.has(roomIdKey)) collapsedRoomFolders.delete(roomIdKey);
+            else collapsedRoomFolders.add(roomIdKey);
+            renderSidebar();
+          },
+        }, icon(isClosed ? 'next' : 'down', 12, 2.4)),
+        icon('home', 13),
+        h('span.room-folder-name', title),
+        subText ? h('span.room-folder-dim', subText) : null,
+        h('span.n', bucketItems.length),
+        bucketItems.length || room ? h(`button.row-icon${allLocked ? '.on' : ''}`, {
+          title: allLocked ? `Unlock everything in ${title}` : `Lock everything in ${title}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            snapshot();
+            if (room) room.locked = !allLocked;
+            for (const b of bucketItems) b.item.locked = !allLocked;
+            touch();
+            toast(`${allLocked ? 'Unlocked' : 'Locked'} ${title}`);
+          },
+        }, icon(allLocked ? 'lock' : 'unlock', 12, 2.2)) : null,
+        room ? h('button.row-icon.del-room', {
+          title: `Remove room "${title}"`,
+          onclick: (e) => { e.stopPropagation(); remove('room', roomIdx); },
+        }, icon('close', 12, 2.3)) : null));
+
+      if (!isClosed) {
+        for (const c of categories) {
+          const list = room ? (partByKind[c.kind].map.get(room.id) || []) : partByKind[c.kind].unassigned;
+          if (!list.length) continue;
+          nodes.push(h('div.room-cat-label',
+            icon(c.iconName, 11),
+            h('span', `${c.title} (${list.length})`),
+            room ? h('button.row-icon', {
+              title: `Add ${c.title.toLowerCase()} in ${title}`,
+              onclick: (e) => { e.stopPropagation(); add(c.kind, '', room.id); },
+            }, icon('plus', 11, 2.4)) : null));
+          for (const { item, index } of list) {
+            nodes.push(renderItemRow(c.kind, item, index, { hideRoom: true, indented: true }));
+          }
+        }
+        if (room) {
+          nodes.push(h('div.room-quick-adds',
+            h('button.pill-mini', { type: 'button', onclick: () => add('light', '', room.id) }, '+ Light'),
+            h('button.pill-mini', { type: 'button', onclick: () => add('furniture', '', room.id) }, '+ Furn'),
+            h('button.pill-mini', { type: 'button', onclick: () => add('opening', '', room.id) }, '+ Door/Win'),
+            h('button.pill-mini', { type: 'button', onclick: () => add('camera', '', room.id) }, '+ Cam')));
+        }
+      }
+    };
+
+    doc.rooms.forEach((r, idx) => {
+      renderRoomBlock(r, idx, r.id, r.name || r.id, `${fix(r.rect[2])}×${fix(r.rect[3])}m`);
+    });
+    renderRoomBlock(null, -1, '__unassigned__', 'Unassigned / Exterior', '');
+
+    // Keep Scenes section at the bottom in By Room mode
+    const scenesClosed = collapsedGroups.has('scene');
+    nodes.push(h('div.group.collapsible', {
+      onclick: () => {
+        if (collapsedGroups.has('scene')) collapsedGroups.delete('scene');
+        else collapsedGroups.add('scene');
+        renderSidebar();
+      },
+    },
+      icon(scenesClosed ? 'next' : 'down', 12, 2.4),
+      h('span', TITLES.scene), h('span.n', doc.scenes.length),
+      h('button.add', {
+        title: 'Add scene',
+        onclick: (e) => { e.stopPropagation(); collapsedGroups.delete('scene'); add('scene'); },
+      }, icon('plus', 14, 2.4))));
+    if (!scenesClosed) {
+      doc.scenes.forEach((s, idx) => nodes.push(renderItemRow('scene', s, idx)));
+    }
+  }
+
+  function renderRoomGroupedType(kind, items, nodes) {
+    const { map, unassigned } = partitionByRoom(kind, items);
+    for (const r of doc.rooms) {
+      const entries = map.get(r.id) || [];
+      if (!entries.length) continue;
+      const subKey = `${kind}:${r.id}`;
+      const subClosed = collapsedRoomFolders.has(subKey);
+      const subLocked = entries.every(({ item }) => item.locked);
+      nodes.push(h('div.sub-group', {
+        onclick: () => {
+          if (collapsedRoomFolders.has(subKey)) collapsedRoomFolders.delete(subKey);
+          else collapsedRoomFolders.add(subKey);
+          renderSidebar();
+        },
+      },
+        icon(subClosed ? 'next' : 'down', 11, 2.4),
+        icon('home', 12),
+        h('span.sub-group-name', r.name || r.id),
+        h('span.n', entries.length),
+        h(`button.row-icon${subLocked ? '.on' : ''}`, {
+          title: subLocked ? `Unlock ${TITLES[kind].toLowerCase()} in ${r.name}` : `Lock ${TITLES[kind].toLowerCase()} in ${r.name}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            snapshot();
+            entries.forEach(({ item }) => { item.locked = !subLocked; });
+            touch();
+          },
+        }, icon(subLocked ? 'lock' : 'unlock', 12, 2.2)),
+        h('button.row-icon', {
+          title: `Add to ${r.name}`,
+          onclick: (e) => { e.stopPropagation(); collapsedRoomFolders.delete(subKey); add(kind, '', r.id); },
+        }, icon('plus', 12, 2.4))));
+      if (!subClosed) {
+        for (const { item, index } of entries) {
+          nodes.push(renderItemRow(kind, item, index, { hideRoom: true, indented: true }));
+        }
+      }
+    }
+    for (const { item, index } of unassigned) {
+      nodes.push(renderItemRow(kind, item, index));
+    }
+  }
+
   function renderSidebar() {
     const allKinds = Object.keys(KEYS);
-    const allCollapsed = allKinds.every((k) => collapsedGroups.has(k));
+    const allCollapsed = sidebarMode === 'room'
+      ? doc.rooms.length > 0 && doc.rooms.every((r) => collapsedRoomFolders.has(r.id))
+      : allKinds.every((k) => collapsedGroups.has(k));
+
     const nodes = [
       h(`button.row.home-row${sel.kind === 'home' ? '.active' : ''}`, { onclick: () => select({ kind: 'home' }) },
         icon('home', 15), h('span.row-name', 'Home & 2D Floor Plan')),
       links.sidebarRow(sel.kind === 'connections' || sel.kind === 'service', () => select({ kind: 'connections' })),
       h('div.group-bar',
+        h('div.sidebar-mode-seg',
+          h(`button.seg-btn${sidebarMode === 'room' ? '.active' : ''}`, {
+            type: 'button',
+            onclick: () => {
+              sidebarMode = 'room';
+              localStorage.setItem('house.editor.sidebarMode', 'room');
+              renderSidebar();
+            },
+          }, 'By Room'),
+          h(`button.seg-btn${sidebarMode === 'type' ? '.active' : ''}`, {
+            type: 'button',
+            onclick: () => {
+              sidebarMode = 'type';
+              localStorage.setItem('house.editor.sidebarMode', 'type');
+              renderSidebar();
+            },
+          }, 'By Type')),
+        sidebarMode === 'room' ? h('button.btn.link', {
+          onclick: () => add('room'),
+        }, '+ Room') : null,
         h('button.btn.link', {
           onclick: () => {
-            if (allCollapsed) collapsedGroups.clear();
-            else allKinds.forEach((k) => collapsedGroups.add(k));
+            if (sidebarMode === 'room') {
+              if (allCollapsed) collapsedRoomFolders.clear();
+              else doc.rooms.forEach((r) => collapsedRoomFolders.add(r.id));
+            } else {
+              if (allCollapsed) collapsedGroups.clear();
+              else allKinds.forEach((k) => collapsedGroups.add(k));
+            }
             renderSidebar();
           },
-        }, allCollapsed ? 'Expand all lists' : 'Collapse all lists')),
+        }, allCollapsed ? 'Expand all' : 'Collapse all')),
     ];
-    for (const kind of allKinds) {
-      const items = doc[KEYS[kind]];
-      const isCollapsed = collapsedGroups.has(kind);
-      const canLockGroup = ['room', 'light', 'ac', 'furniture', 'opening'].includes(kind) && items.length > 0;
-      const allLocked = canLockGroup && items.every((x) => x.locked);
-      nodes.push(h('div.group.collapsible', {
-        onclick: () => {
-          if (collapsedGroups.has(kind)) collapsedGroups.delete(kind);
-          else collapsedGroups.add(kind);
-          renderSidebar();
-        },
-      },
-        icon(isCollapsed ? 'next' : 'down', 12, 2.4),
-        h('span', `${TITLES[kind]}`), h('span.n', items.length),
-        canLockGroup ? h(`button.add.lock-all${allLocked ? '.on' : ''}`, {
-          title: allLocked ? `Unlock all ${TITLES[kind].toLowerCase()}` : `Lock all ${TITLES[kind].toLowerCase()} in place`,
-          onclick: (e) => {
-            e.stopPropagation();
-            snapshot();
-            items.forEach((x) => { x.locked = !allLocked; });
-            touch();
-            toast(`${allLocked ? 'Unlocked' : 'Locked'} all ${TITLES[kind].toLowerCase()}`);
+
+    if (sidebarMode === 'room') {
+      renderSidebarByRoom(nodes);
+    } else {
+      for (const kind of allKinds) {
+        const items = doc[KEYS[kind]];
+        const isCollapsed = collapsedGroups.has(kind);
+        const canLockGroup = ['room', 'light', 'ac', 'furniture', 'opening'].includes(kind) && items.length > 0;
+        const allLocked = canLockGroup && items.every((x) => x.locked);
+        nodes.push(h('div.group.collapsible', {
+          onclick: () => {
+            if (collapsedGroups.has(kind)) collapsedGroups.delete(kind);
+            else collapsedGroups.add(kind);
+            renderSidebar();
           },
-        }, icon(allLocked ? 'lock' : 'unlock', 12, 2.2)) : null,
-        h('button.add', {
-          title: `Add to ${TITLES[kind].toLowerCase()}`,
-          'aria-label': `Add ${kind}`,
-          onclick: (e) => { e.stopPropagation(); collapsedGroups.delete(kind); add(kind); },
-        }, icon('plus', 14, 2.4))));
-
-      if (!isCollapsed) {
-        if (kind === 'furniture') {
-          // Group furniture by custom group name first, then ungrouped items.
-          const groups = new Map();
-          const ungrouped = [];
-          items.forEach((item, index) => {
-            const gName = (item.group || '').trim();
-            if (gName) {
-              if (!groups.has(gName)) groups.set(gName, []);
-              groups.get(gName).push({ item, index });
-            } else {
-              ungrouped.push({ item, index });
-            }
-          });
-
-          for (const [gName, entries] of groups) {
-            const gClosed = collapsedFurnGroups.has(gName);
-            const gLocked = entries.every(({ item }) => item.locked);
-            nodes.push(h('div.sub-group', {
-              onclick: () => {
-                if (collapsedFurnGroups.has(gName)) collapsedFurnGroups.delete(gName);
-                else collapsedFurnGroups.add(gName);
-                renderSidebar();
-              },
+        },
+          icon(isCollapsed ? 'next' : 'down', 12, 2.4),
+          h('span', `${TITLES[kind]}`), h('span.n', items.length),
+          canLockGroup ? h(`button.add.lock-all${allLocked ? '.on' : ''}`, {
+            title: allLocked ? `Unlock all ${TITLES[kind].toLowerCase()}` : `Lock all ${TITLES[kind].toLowerCase()} in place`,
+            onclick: (e) => {
+              e.stopPropagation();
+              snapshot();
+              items.forEach((x) => { x.locked = !allLocked; });
+              touch();
+              toast(`${allLocked ? 'Unlocked' : 'Locked'} all ${TITLES[kind].toLowerCase()}`);
             },
-              icon(gClosed ? 'next' : 'down', 11, 2.4),
-              icon('folder', 13),
-              h('span.sub-group-name', gName),
-              h('span.n', entries.length),
-              h(`button.row-icon${gLocked ? '.on' : ''}`, {
-                title: gLocked ? `Unlock group "${gName}"` : `Lock group "${gName}"`,
-                onclick: (e) => {
-                  e.stopPropagation();
-                  snapshot();
-                  entries.forEach(({ item }) => { item.locked = !gLocked; });
-                  touch();
-                },
-              }, icon(gLocked ? 'lock' : 'unlock', 12, 2.2)),
-              h('button.row-icon', {
-                title: `Add furniture to group "${gName}"`,
-                onclick: (e) => {
-                  e.stopPropagation();
-                  collapsedFurnGroups.delete(gName);
-                  add('furniture', gName);
-                },
-              }, icon('plus', 12, 2.4))));
-            if (!gClosed) {
-              for (const { item, index } of entries) {
-                const rowEl = renderItemRow(kind, item, index);
-                rowEl.classList.add('grouped-row');
-                nodes.push(rowEl);
-              }
-            }
-          }
+          }, icon(allLocked ? 'lock' : 'unlock', 12, 2.2)) : null,
+          h('button.add', {
+            title: `Add to ${TITLES[kind].toLowerCase()}`,
+            'aria-label': `Add ${kind}`,
+            onclick: (e) => { e.stopPropagation(); collapsedGroups.delete(kind); add(kind); },
+          }, icon('plus', 14, 2.4))));
 
-          for (const { item, index } of ungrouped) {
-            nodes.push(renderItemRow(kind, item, index));
+        if (!isCollapsed) {
+          if (['light', 'ac', 'camera', 'furniture', 'opening'].includes(kind)) {
+            renderRoomGroupedType(kind, items, nodes);
+          } else {
+            items.forEach((item, index) => {
+              nodes.push(renderItemRow(kind, item, index));
+            });
           }
-        } else {
-          items.forEach((item, index) => {
-            nodes.push(renderItemRow(kind, item, index));
-          });
         }
       }
     }
@@ -858,9 +1227,12 @@ export async function bootEditor(root) {
     for (let i = 2; ; i++) if (!ids.has(`${base}${i}`)) return `${base}${i}`;
   }
 
-  function add(kind, customGroup = '') {
+  function add(kind, customGroup = '', targetRoomId = null) {
     snapshot();
-    const room = (sel.kind === 'room' && doc.rooms[sel.index]) || doc.rooms.find((r) => r.id === doc[KEYS[sel.kind]]?.[sel.index]?.room) || doc.rooms[0];
+    const room = (targetRoomId && doc.rooms.find((r) => r.id === targetRoomId))
+      || (sel.kind === 'room' && doc.rooms[sel.index])
+      || doc.rooms.find((r) => r.id === doc[KEYS[sel.kind]]?.[sel.index]?.room)
+      || doc.rooms[0];
     const center = room ? [fix(room.rect[0] + room.rect[2] / 2), fix(room.rect[1] + room.rect[3] / 2)] : [1, 1];
     const list = doc[KEYS[kind]];
     if (kind === 'room') {
@@ -1790,7 +2162,7 @@ export async function bootEditor(root) {
         section('Batch Material & Color Tinting',
           h('div.furn-swatches',
             ...FURNITURE_SWATCHES.map(([hex, label]) => h('button.furn-swatch', {
-              style: `background:${hex}`,
+              style: { background: hex },
               title: `Tint all ${items.length} items: ${label} (${hex})`,
               onclick: () => {
                 snapshot('multi-color');
@@ -1878,7 +2250,7 @@ export async function bootEditor(root) {
               }, 'Reset') : null)),
           h('div.furn-swatches',
             ...WALL_SWATCHES.map(([hex, label]) => h(`button.furn-swatch${(item.wallColor || '#ded9d0').toLowerCase() === hex ? '.active' : ''}`, {
-              style: `background:${hex}`,
+              style: { background: hex },
               title: `${label} (${hex})`,
               onclick: () => {
                 snapshot();
@@ -2096,7 +2468,7 @@ export async function bootEditor(root) {
           ),
           h('div.furn-swatches',
             ...FURNITURE_SWATCHES.map(([hex, label]) => h(`button.furn-swatch${item.color === hex ? '.active' : ''}`, {
-              style: `background:${hex}`,
+              style: { background: hex },
               title: `${label} (${hex})`,
               onclick: () => {
                 snapshot();
