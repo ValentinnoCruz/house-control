@@ -77,7 +77,7 @@ async function boot() {
       else if (reason === 'agent') {
         if (isWebBackend) location.href = `${location.pathname}?mode=agent`;
         else post('openAgent');
-      } else if (isPhone) post('openSettings'); // plans, sync and sign-in are native screens there
+      } else if (isPhone && !isWebBackend) post('openSettings'); // plans, sync and sign-in are native screens there
       else planMenu(anchor);
     },
   });
@@ -101,8 +101,8 @@ async function boot() {
   panel.attach(world);
   // On a phone the header sits lower (status bar) but is closer to the model.
   const applyInsets = () => {
-    if (isPhone) {
-      world.setInsets(50 + safeAreaTop(), 36);
+    if (isPhone || window.innerWidth <= 680) {
+      world.setInsets(58 + safeAreaTop(), 22);
     } else if (panel.card.classList.contains('tablet-landscape') && window.innerWidth >= 960) {
       world.setInsets(56, 16);
     } else {
@@ -110,7 +110,8 @@ async function boot() {
     }
   };
   applyInsets();
-  new ResizeObserver(() => (isPhone ? applyInsets() : world.resize())).observe(panel.canvas);
+  new ResizeObserver(() => ((isPhone || window.innerWidth <= 680) ? applyInsets() : world.resize())).observe(panel.canvas);
+  window.addEventListener('resize', applyInsets);
 
   const show = () => { world.setRunning(true); world.intro(); };
   const hide = () => { world.setRunning(false); };
@@ -253,7 +254,9 @@ async function renderShot(config, store, room) {
   }
 }
 
-const mode = window.__HOUSE_BOOT__?.mode || new URLSearchParams(location.search).get('mode') || 'panel';
+const mode = window.__HOUSE_BOOT__?.mode
+  || new URLSearchParams(location.search).get('mode')
+  || (/^\/cameras\/?$/i.test(location.pathname) ? 'cameras' : 'panel');
 if (mode === 'cameras') {
   import('./ui/cameras.js').then((m) => m.bootCameras(app)).catch((e) => fatal('Security Cameras failed to start', e));
 } else if (mode === 'editor') {
