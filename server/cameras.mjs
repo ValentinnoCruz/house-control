@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GO2RTC_PORT = Number(process.env.GO2RTC_PORT || 1984);
+// A camera must be unreachable this long before an "offline" alert fires (avoids Wi-Fi blips).
+const OFFLINE_ALERT_MS = 3 * 60 * 1000;
 const GO2RTC_RTSP_PORT = Number(process.env.GO2RTC_RTSP_PORT || 8554);
 const GO2RTC_WEBRTC_PORT = Number(process.env.GO2RTC_WEBRTC_PORT || 8555);
 
@@ -287,6 +289,7 @@ export class CameraService {
         managePin: String(saved?.settings?.managePin || ''),
         integrationToken: String(saved?.settings?.integrationToken || crypto.randomBytes(16).toString('hex')),
         requireTokenForExternal: Boolean(saved?.settings?.requireTokenForExternal),
+        quickKeyRequired: Boolean(saved?.settings?.quickKeyRequired),
         publicBaseUrl: String(saved?.settings?.publicBaseUrl || ''),
         kinUrl: String(saved?.settings?.kinUrl || 'https://kin.valentinnocruz.workers.dev'),
         homeHubUrl: String(saved?.settings?.homeHubUrl || ''),
@@ -416,6 +419,7 @@ export class CameraService {
         sirenActive: Boolean(siren?.active),
         lastMotionAt: st.lastMotionAt || null,
         lastPollAt: st.lastPollAt || null,
+        offlineSince: st.online ? null : (st.offlineSince || null),
         recordsState: st.recordsState ?? null,
         recordsBytesWrittenMB: st.recordsBytesWrittenMB ?? 0,
         recordsFragmentsWritten: st.recordsFragmentsWritten ?? 0,
@@ -456,6 +460,7 @@ export class CameraService {
         ...this.state.settings,
         pushoverToken: '',
         hasPushoverToken: Boolean(this.state.settings.pushoverToken),
+        managePin: '',
         hasManagePin: Boolean(this.state.settings.managePin),
       },
       timezones: TIMEZONE_PRESETS,
@@ -811,11 +816,16 @@ export class CameraService {
         }
       } catch {
         if (prev.online) changed = true;
-        const offlineSince = prev.offlineSince || (prev.online ? now : null);
+        // Track offline time even for cameras that were never reachable since boot,
+        // so an unplugged camera still raises exactly one alert per outage.
+        const offlineSince = prev.offlineSince || now;
         const next = { ...prev, online: false, fps: 0, offlineSince, lastPollAt: now };
-        if (this.state.settings.offlineAlerts && offlineSince && !prev.offlineAlerted && (now - offlineSince) > 60000) {
+        if (!prev.offlineSince) changed = true;
+        if (this.state.settings.offlineAlerts && !prev.offlineAlerted && (now - offlineSince) > OFFLINE_ALERT_MS) {
           next.offlineAlerted = true;
-          this.recordEvent(cam, 'offline', `${cam.name} went offline`, '').catch(() => {});
+          changed = true;
+          const mins = Math.round((now - offlineSince) / 60000);
+          this.recordEvent(cam, 'offline', `${cam.name} is offline (unreachable for ${mins} min)`, '').catch(() => {});
         }
         this.liveStatus.set(cam.id, next);
       }
@@ -2157,6 +2167,7 @@ export class CameraService {
     if ('timezone' in patch) s.timezone = String(patch.timezone || 'America/Los_Angeles').trim();
     if ('managePin' in patch) s.managePin = String(patch.managePin || '').replace(/\D/g, '').slice(0, 6);
     if ('requireTokenForExternal' in patch) s.requireTokenForExternal = Boolean(patch.requireTokenForExternal);
+    if ('quickKeyRequired' in patch) s.quickKeyRequired = Boolean(patch.quickKeyRequired);
     if ('publicBaseUrl' in patch) s.publicBaseUrl = String(patch.publicBaseUrl || '').trim().replace(/\/+$/, '');
     if (patch.regenerateToken) s.integrationToken = crypto.randomBytes(16).toString('hex');
     if (patch.armSchedule && typeof patch.armSchedule === 'object') {
@@ -2345,12 +2356,6 @@ export class CameraService {
         const expected = this.state.settings.managePin;
         sendJson(200, { ok: !expected || String(b.pin || '') === expected });
         return true;
-      }
-      if (req.method === 'POST' && url.pathname === '/api/cameras/test-push') {
-        const fakeEvt = { id: `test_${Date.now()}`, cameraId: 'system', cameraName: 'House Control Security', kind: 'person', message: 'Test push notification — alerts are working!', ts: Date.now(), date: formatDateLocal(), time: formatTimeFile().replace(/-/g, ':'), seen: true };
-        await this.sendExternalPush(fakeEvt, null);
-        this.broadcastSSE('incoming', { fn: 'cameraAlert', args: [fakeEvt] });
-        sendJson(200, { ok: true }); return true;
       }
       if (req.method === 'POST' && url.pathname === '/api/cameras') {
         const cam = await this.upsertCamera(JSON.parse((await readBody()).toString('utf8') || '{}'));

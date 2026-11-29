@@ -6,7 +6,10 @@ $vbsPath = Join-Path $repoRoot 'start-background.vbs'
 $taskName = 'HouseControlWatchdog'
 
 $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$vbsPath`"" -WorkingDirectory $repoRoot
-$trigger = New-ScheduledTaskTrigger -AtLogOn
+# Scope the trigger and principal to the current user: a machine-wide AtLogOn trigger needs Admin.
+$userId = "$env:USERDOMAIN\$env:USERNAME"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
+$principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet `
   -AllowStartIfOnBatteries `
   -DontStopIfGoingOnBatteries `
@@ -15,5 +18,5 @@ $settings = New-ScheduledTaskSettingsSet `
   -RestartInterval (New-TimeSpan -Minutes 1) `
   -ExecutionTimeLimit ([TimeSpan]::Zero)
 
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Description 'House Control 24/7 Self-Healing Smart Home & NVR Watchdog' -Force | Out-Null
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'House Control 24/7 Self-Healing Smart Home & NVR Watchdog' -Force | Out-Null
 Write-Output "Registered scheduled task '$taskName' -> $vbsPath"

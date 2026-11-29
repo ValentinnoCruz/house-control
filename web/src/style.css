@@ -2700,3 +2700,93 @@ html.ios .card .cam-room-actions .pill.tiny {
 
 
 
+
+/* ---------- Routines + phone favorites quick strip ---------- */
+.quick-strip {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 0 10px;
+  padding-right: 16px;
+  flex: none;
+}
+.quick-strip::-webkit-scrollbar { display: none; }
+.quick-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text, #e8ecf5);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 180ms var(--spring, ease), background 200ms, border-color 200ms, box-shadow 250ms;
+}
+.quick-chip:active { transform: scale(0.94); }
+.quick-chip.routine-chip { border-color: rgba(61, 139, 255, 0.35); background: rgba(61, 139, 255, 0.12); }
+.quick-chip.fav-chip .icon { color: rgba(255, 210, 110, 0.55); }
+.quick-chip.fav-chip.on {
+  background: rgba(255, 196, 92, 0.18);
+  border-color: rgba(255, 196, 92, 0.55);
+  box-shadow: 0 0 14px rgba(255, 196, 92, 0.22);
+}
+.quick-chip.fav-chip.on .icon { color: #ffc45c; }
+.quick-arm {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.05);
+}
+.quick-arm.armed { color: #7ee2a8; background: rgba(46, 204, 113, 0.14); }
+
+/* ---------- Camera offline badge ---------- */
+.cam-offline-badge {
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(255, 92, 92, 0.22);
+  color: #ffb3b3;
+}
+.pill.cam-warn { border-color: rgba(255, 120, 120, 0.55); }
+.top .round.cam-warn { position: relative; }
+.cam-offline-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff5c5c;
+  box-shadow: 0 0 0 2px rgba(10, 14, 26, 0.9);
+}
+.cam-offline-badge[hidden], .cam-offline-dot[hidden] { display: none; }
+
+/* ---------- Phone bottom sheet: peek snap point (big 3D house) ---------- */
+html.ios .card.card.mobile-panel-peek {
+  --stage-h: calc(100dvh - 176px - var(--safe-bottom));
+}
+@media (max-width: 680px) {
+  .card.card.mobile-panel-peek {
+    --stage-h: calc(100dvh - 176px - var(--safe-bottom));
+  }
+}
+.card.mobile-panel-peek .panel { overflow-y: hidden; }
