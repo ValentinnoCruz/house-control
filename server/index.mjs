@@ -1529,6 +1529,13 @@ const STARTUP_LNK = path.join(
 );
 
 function getWindowsAutostartStatus() {
+  if (process.platform !== 'win32') {
+    return {
+      enabled: true,
+      systemd: true,
+      platform: process.platform,
+    };
+  }
   return {
     enabled: fs.existsSync(STARTUP_LNK),
     shortcutPath: STARTUP_LNK,
@@ -1537,6 +1544,9 @@ function getWindowsAutostartStatus() {
 }
 
 async function setWindowsAutostart(enable) {
+  if (process.platform !== 'win32') {
+    return getWindowsAutostartStatus();
+  }
   const vbsPath = path.join(ROOT_DIR, 'start-background.vbs');
   if (!enable) {
     try {
@@ -2667,6 +2677,25 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (fs.existsSync(DIST_DIR)) {
+    const isCamerasRoute = url.pathname === '/cameras'
+      || url.pathname === '/cameras/'
+      || (url.pathname === '/' && url.searchParams.get('mode') === 'cameras');
+    if (isCamerasRoute) {
+      const idxPath = path.join(DIST_DIR, 'index.html');
+      if (fs.existsSync(idxPath)) {
+        const html = fs.readFileSync(idxPath, 'utf8')
+          .replace(/href="\.\/manifest\.webmanifest"/g, 'href="/cameras.webmanifest"')
+          .replace(/content="House Control"/g, 'content="Cameras"')
+          .replace(/<title>House Control<\/title>/g, '<title>House Cameras</title>')
+          .replace(/rel="apple-touch-icon" href="\.\/icon\.svg"/g, 'rel="apple-touch-icon" href="/cameras-icon.png"')
+          .replace(/rel="icon" type="image\/svg\+xml" href="\.\/icon\.svg"/g, 'rel="icon" type="image/svg+xml" href="/cameras-icon.svg"')
+          .replace(/((?:href|src)=")\.\//g, '$1/')
+          .replace(/register\('\.\/sw\.js'\)/g, "register('/sw.js')");
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(html);
+        return;
+      }
+    }
     let relPath = url.pathname === '/' ? '/index.html' : url.pathname;
     const filePath = path.join(DIST_DIR, path.normalize(relPath));
     if (filePath.startsWith(DIST_DIR) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {

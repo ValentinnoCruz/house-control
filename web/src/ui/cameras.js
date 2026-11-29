@@ -8,6 +8,7 @@ import { h } from './dom.js';
 import { icon } from './icons.js';
 import { createQRCodeSVG } from './qr.js';
 import { incoming, call, haptic } from '../bridge.js';
+import { dashboardButton, inHubFrame } from '../hub.js';
 import './cameras.css';
 
 const URL_PARAMS = new URLSearchParams(location.search);
@@ -42,6 +43,20 @@ function postToParent(type, payload = {}) {
   try {
     window.parent.postMessage({ source: 'house-control-cameras', type, ...payload }, '*');
   } catch { /* ignore */ }
+}
+
+// The full view of one camera, from the embedded widget. Inside House Control's own panel (the picture-in-picture) the
+// panel itself goes there: a new window would be a dead end on a kiosk (the home hub's frame) with no way back.
+function openFullCamera(cameraId) {
+  postToParent('open-full', { cameraId });
+  const url = `/?mode=cameras&cam=${encodeURIComponent(cameraId)}`;
+  try {
+    if (window.parent !== window && window.parent.location.origin === location.origin) {
+      window.parent.location.href = url;
+      return;
+    }
+  } catch { /* embedded on another site (Kin, the hub) */ }
+  window.open(url, '_blank');
 }
 
 function fmtTimeSec(sec) {
@@ -82,7 +97,7 @@ function fmtRoom(raw) {
 
 // Visual 4-bar Wi-Fi signal strength meter (just like Girafit app)
 function wifiSignalEl(rssi) {
-  if (rssi == null) return h('span.cam-wifi-bars.none', { title: 'Wi-Fi unknown' });
+  if (rssi == null || rssi === 0) return '';
   const level = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
   const tone = level >= 3 ? 'good' : level === 2 ? 'warn' : 'weak';
   return h(`span.cam-wifi-bars.${tone}`, { title: `Wi-Fi ${rssi} dBm` },
@@ -157,8 +172,9 @@ class LiveStreamPlayer {
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.addTransceiver('audio', { direction: 'recvonly' });
 
+      let trackTimer = null;
       const gotTrack = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('WebRTC timeout')), 6500);
+        trackTimer = setTimeout(() => reject(new Error('WebRTC timeout')), 6500);
         pc.ontrack = (ev) => {
           if (ev.streams && ev.streams[0]) {
             this.videoEl.srcObject = ev.streams[0];
@@ -167,15 +183,16 @@ class LiveStreamPlayer {
             ms.addTrack(ev.track);
             this.videoEl.srcObject = ms;
           }
-          if (ev.track.kind === 'video') { clearTimeout(timer); resolve(true); }
+          if (ev.track.kind === 'video') { clearTimeout(trackTimer); resolve(true); }
         };
         pc.onconnectionstatechange = () => {
           if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-            clearTimeout(timer);
+            clearTimeout(trackTimer);
             reject(new Error(`WebRTC ${pc.connectionState}`));
           }
         };
       });
+      gotTrack.catch(() => {});
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -193,12 +210,13 @@ class LiveStreamPlayer {
         headers: { 'Content-Type': 'application/sdp' },
         body: pc.localDescription.sdp,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) { clearTimeout(trackTimer); throw new Error(`HTTP ${res.status}`); }
       const answerSdp = await res.text();
-      if (this.destroyed || this.pc !== pc) return false;
+      if (this.destroyed || this.pc !== pc) { clearTimeout(trackTimer); return false; }
 
       await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
       await gotTrack;
+      clearTimeout(trackTimer);
       if (this.destroyed || this.pc !== pc) return false;
 
       this.imgEl.hidden = true;
@@ -264,6 +282,7 @@ export async function bootCameras(root) {
     tab: URL_PARAMS.get('tab') || 'live',
     roomFilter: 'all',
     gridCols: Number(URL_PARAMS.get('cols') || localStorage.getItem('hc.cam.grid') || 2),
+    mobileCols: Number(localStorage.getItem('hc.cam.mcols') || 1),
     focusedId: URL_PARAMS.get('cam') || null,
     transport: localStorage.getItem('hc.cam.transport') || 'auto',
     quality: localStorage.getItem('hc.cam.quality') || 'hd',
@@ -303,7 +322,8 @@ export async function bootCameras(root) {
     if (IS_EMBED) return;
     try {
       const u = new URL(location.href);
-      u.searchParams.set('mode', 'cameras');
+      if (!/^\/cameras\/?$/i.test(u.pathname)) u.searchParams.set('mode', 'cameras');
+      else u.searchParams.delete('mode');
       if (state.tab && state.tab !== 'live') u.searchParams.set('tab', state.tab);
       else u.searchParams.delete('tab');
       if (state.tab === 'live' && state.focusedId) u.searchParams.set('cam', state.focusedId);
@@ -389,6 +409,7 @@ export async function bootCameras(root) {
 
   const header = h('header.cam-header',
     h('div.cam-header-left',
+      IS_EMBED ? null : dashboardButton('button.cam-back-home.cam-dashboard', 16),
       h('button.cam-back-home', { onclick: () => { destroyPlayers(); location.href = './'; } }, icon('home', 16), h('span', '3D Home')),
       h('div.cam-brand', h('span.cam-brand-title', 'Cameras'), statusPill),
     ),
@@ -535,9 +556,15 @@ export async function bootCameras(root) {
   }
 
   incoming.camerasUpdate = (payload) => {
+    const prevOnline = new Map((state.data?.cameras || []).map((c) => [c.id, Boolean(c.status?.online)]));
     state.data = payload;
     renderHeader();
-    if (state.tab === 'manage') renderMain();
+    if (state.tab === 'manage') {
+      renderMain();
+    } else if (state.tab === 'live' && !state.focusedId) {
+      const changed = (payload?.cameras || []).some((c) => Boolean(c.status?.online) !== prevOnline.get(c.id));
+      if (changed) renderLiveGrid();
+    }
   };
   incoming.cameraAlert = (evt) => {
     showToast(`${evt.cameraName}: ${evt.message}`, evt.kind === 'siren' ? 'danger' : 'warn');
@@ -617,23 +644,50 @@ export async function bootCameras(root) {
     const rooms = [...new Set(allCams.map((c) => fmtRoom(c.room)).filter(Boolean))];
     const cams = state.roomFilter === 'all' ? allCams : allCams.filter((c) => fmtRoom(c.room) === state.roomFilter);
 
-    const filterRow = !IS_EMBED && rooms.length
+    const mobileDensityToggle = !IS_EMBED && allCams.length > 1
+      ? h('div.cam-mobile-density',
+          h(`button.cam-density-btn${state.mobileCols === 1 ? '.active' : ''}`, {
+            title: 'Single-column full-width stack',
+            onclick: () => {
+              haptic('light');
+              state.mobileCols = 1;
+              localStorage.setItem('hc.cam.mcols', '1');
+              renderLiveGrid();
+            },
+          }, '1×'),
+          h(`button.cam-density-btn${state.mobileCols === 2 ? '.active' : ''}`, {
+            title: '2-column compact multi-cam wall',
+            onclick: () => {
+              haptic('light');
+              state.mobileCols = 2;
+              localStorage.setItem('hc.cam.mcols', '2');
+              renderLiveGrid();
+            },
+          }, '2×'),
+        )
+      : '';
+
+    const filterRow = !IS_EMBED && (rooms.length || allCams.length > 1)
       ? h('div.cam-room-bar',
-          h(`button.cam-filter-pill${state.roomFilter === 'all' ? '.active' : ''}`, {
-            onclick: () => { state.roomFilter = 'all'; renderLiveGrid(); },
-          }, `All (${allCams.length})`),
-          ...rooms.map((rm) => h(`button.cam-filter-pill${state.roomFilter === rm ? '.active' : ''}`, {
-            onclick: () => { state.roomFilter = rm; renderLiveGrid(); },
-          }, rm)),
+          h('div.cam-room-scroll',
+            rooms.length ? h(`button.cam-filter-pill${state.roomFilter === 'all' ? '.active' : ''}`, {
+              onclick: () => { state.roomFilter = 'all'; renderLiveGrid(); },
+            }, `All (${allCams.length})`) : '',
+            ...rooms.map((rm) => h(`button.cam-filter-pill${state.roomFilter === rm ? '.active' : ''}`, {
+              onclick: () => { state.roomFilter = rm; renderLiveGrid(); },
+            }, rm)),
+          ),
+          mobileDensityToggle,
         )
       : '';
 
     const effectiveCols = Math.min(state.gridCols, Math.max(1, cams.length));
-    const grid = h('div.cam-grid');
+    const grid = h(`div.cam-grid${state.mobileCols === 2 ? '.mobile-cols-2' : ''}`);
     grid.style.setProperty('--cols', String(effectiveCols));
 
     for (const cam of cams) {
-      const transportChip = h('span.cam-chip', cam.status?.online ? 'Connecting…' : 'Offline');
+      const isOnline = cam.status?.online !== false;
+      const transportChip = h(`span.cam-chip${isOnline ? '.connecting' : '.offline'}`, isOnline ? 'Connecting…' : 'Offline');
       const player = new LiveStreamPlayer(cam, {
         preferredMode: state.transport,
         quality: state.quality,
@@ -646,30 +700,59 @@ export async function bootCameras(root) {
       activePlayers.set(cam.id, player);
 
       let muted = true;
+      const toggleMute = (ev) => {
+        ev.stopPropagation();
+        haptic('light');
+        muted = !muted;
+        player.setMuted(muted);
+        muteBtn.classList.toggle('active', !muted);
+        muteBtn.replaceChildren(icon(muted ? 'mute' : 'music', 16));
+        quickMuteBtn.classList.toggle('active', !muted);
+        quickMuteBtn.replaceChildren(icon(muted ? 'mute' : 'music', 14));
+      };
       const muteBtn = h('button.cam-icon-btn', {
         title: 'Mute / Unmute live microphone audio',
-        onclick: (ev) => {
-          ev.stopPropagation();
-          haptic('light');
-          muted = !muted;
-          player.setMuted(muted);
-          muteBtn.classList.toggle('active', !muted);
-          muteBtn.replaceChildren(icon(muted ? 'mute' : 'music', 16));
-        },
+        onclick: toggleMute,
       }, icon('mute', 16));
+      const quickMuteBtn = h('button.cam-float-btn', {
+        title: 'Mute / Unmute audio',
+        onclick: toggleMute,
+      }, icon('mute', 14));
 
       const shutterEl = h('div.cam-shutter');
       const flashShutter = () => {
         shutterEl.classList.add('flash');
         setTimeout(() => shutterEl.classList.remove('flash'), 220);
       };
+      const takeSnap = async (ev) => {
+        ev.stopPropagation();
+        haptic('light');
+        flashShutter();
+        try {
+          const r = await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/snapshot`, { method: 'POST' });
+          showToast(`Saved to Album: ${r.filename}`, 'ok');
+        } catch (e) { showToast(e.message, 'error'); }
+      };
+      const triggerSiren = async (ev) => {
+        ev.stopPropagation();
+        haptic('medium');
+        try {
+          await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/siren`, { method: 'POST', body: JSON.stringify({ tone: cam.sirenTone || 'police' }) });
+          showToast(`Siren sounded on ${cam.name}`, 'danger');
+        } catch (e) { showToast(e.message, 'error'); }
+      };
+
+      const mobileQuickBar = IS_EMBED ? '' : h('div.cam-tile-quick',
+        quickMuteBtn,
+        h('button.cam-float-btn.hide-m2', { title: 'Save Snapshot to Album', onclick: takeSnap }, icon('camera', 14)),
+        h('button.cam-float-btn.danger.hide-m2', { title: 'Sound Siren', onclick: triggerSiren }, icon('siren', 14)),
+      );
 
       const stage = h('div.cam-tile-stage', {
         onclick: () => {
           haptic('light');
           if (IS_EMBED) {
-            postToParent('open-full', { cameraId: cam.id });
-            window.open(`/?mode=cameras&cam=${encodeURIComponent(cam.id)}`, '_blank');
+            openFullCamera(cam.id);
             return;
           }
           state.focusedId = cam.id;
@@ -683,16 +766,17 @@ export async function bootCameras(root) {
           h('div.cam-tile-badges',
             h(`span.cam-dot.${cam.privacyMode ? 'privacy' : cam.status?.online ? 'is-live' : 'off'}`),
             h('span.cam-tile-name', cam.name),
-            cam.room ? h('span.cam-room-tag', fmtRoom(cam.room)) : '',
+            cam.room ? h('span.cam-room-tag.hide-m2', fmtRoom(cam.room)) : '',
             cam.status?.recording ? h('span.cam-rec-pill', 'REC') : '',
           ),
           h('div.cam-tile-meta',
-            cam.status?.online && cam.status?.fps ? h('span.cam-chip', `${cam.status.fps} fps`) : '',
+            cam.status?.online && cam.status?.fps ? h('span.cam-chip.hide-m2', `${cam.status.fps} fps`) : '',
             sdStatusBadge(cam),
             wifiSignalEl(cam.status?.wifiRssi),
             transportChip,
           ),
         ),
+        mobileQuickBar,
         cam.privacyMode
           ? h('div.cam-privacy-overlay', icon('eyeOff', 28), h('span', 'Privacy Sleep ON'))
           : (!cam.hasPassword || cam.status?.authError)
@@ -707,8 +791,7 @@ export async function bootCameras(root) {
               title: 'Open Full Security App',
               onclick: (ev) => {
                 ev.stopPropagation();
-                postToParent('open-full', { cameraId: cam.id });
-                window.open(`/?mode=cameras&cam=${encodeURIComponent(cam.id)}`, '_blank');
+                openFullCamera(cam.id);
               },
             }, icon('external', 15)),
           )
@@ -716,14 +799,7 @@ export async function bootCameras(root) {
             muteBtn,
             h('button.cam-icon-btn', {
               title: 'Save Snapshot to Album',
-              onclick: async (ev) => {
-                ev.stopPropagation();
-                flashShutter();
-                try {
-                  const r = await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/snapshot`, { method: 'POST' });
-                  showToast(`Saved to Album: ${r.filename}`, 'ok');
-                } catch (e) { showToast(e.message, 'error'); }
-              },
+              onclick: takeSnap,
             }, icon('camera', 16)),
             h('button.cam-icon-btn', {
               title: '24-Hour Playback Timeline',
@@ -750,13 +826,7 @@ export async function bootCameras(root) {
             }, icon(cam.privacyMode ? 'eye' : 'eyeOff', 16)),
             h('button.cam-icon-btn.danger', {
               title: 'Sound Deterrence Siren',
-              onclick: async (ev) => {
-                ev.stopPropagation();
-                try {
-                  await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/siren`, { method: 'POST', body: JSON.stringify({ tone: cam.sirenTone || 'police' }) });
-                  showToast(`Siren sounded on ${cam.name}`, 'danger');
-                } catch (e) { showToast(e.message, 'error'); }
-              },
+              onclick: triggerSiren,
             }, icon('siren', 16)),
             h('button.cam-icon-btn', {
               title: 'Full View & Camera Controls',
@@ -770,7 +840,7 @@ export async function bootCameras(root) {
           );
 
       grid.append(h('article.cam-tile', stage, foot));
-      if (!cam.privacyMode && cam.hasPassword && !cam.status?.authError) {
+      if (isOnline && !cam.privacyMode && cam.hasPassword && !cam.status?.authError) {
         player.start(state.transport, state.quality);
       }
     }
@@ -1582,7 +1652,8 @@ export async function bootCameras(root) {
             cam.status?.wifiRssi != null ? h('span', `Wi-Fi: ${cam.status.wifiRssi} dBm (${cam.status.wifiBitrateMbps || '—'} Mbps)`) : '',
             cam.status?.ramFreeMB != null ? h('span', `Free RAM: ${cam.status.ramFreeMB} MB`) : '',
             h('span', `Uptime: ${fmtUptime(cam.status?.uptimeSec)}`),
-            h('a.cam-link', { href: `http://${cam.ip}/`, target: '_blank', rel: 'noopener' }, 'OpenIPC Admin ↗'),
+            // In the hub's frame it opens in place (the hub's bar then shows the way back); a new window would trap the kiosk
+            h('a.cam-link', { href: `http://${cam.ip}/`, target: inHubFrame ? '_self' : '_blank', rel: 'noopener' }, 'OpenIPC Admin ↗'),
           ),
         );
       }
@@ -1908,26 +1979,27 @@ export async function bootCameras(root) {
       }, lbl),
     );
 
-    const topBar = h('div.cam-pb-toolbar',
-      h('div.cam-row-gap', camFilter, h('div.cam-seg', ...kindPills)),
-      h('div.cam-row-gap',
-        h('button.cam-btn', {
+    const topBar = h('div.cam-events-toolbar',
+      h('div.cam-events-row1',
+        camFilter,
+        h('button.cam-btn.sm', {
           onclick: async () => {
             await apiJson('/api/cameras/events/mark-read', { method: 'POST' });
             await refreshState(true);
             await loadEvents();
             showToast('All events marked read', 'ok');
           },
-        }, icon('checkAll', 15), 'Mark Read'),
-        h('button.cam-btn', {
+        }, icon('checkAll', 14), 'Mark Read'),
+        h('button.cam-btn.sm', {
           onclick: async () => {
             if (!confirm('Clear all event history?')) return;
             await apiJson('/api/cameras/events/clear', { method: 'POST' });
             await refreshState(true);
             await loadEvents();
           },
-        }, icon('trash', 15), 'Clear'),
+        }, icon('trash', 14), 'Clear'),
       ),
+      h('div.cam-seg.cam-seg-scroll', ...kindPills),
     );
 
     if (!evts.length) {
@@ -2091,8 +2163,12 @@ export async function bootCameras(root) {
     const timezones = d.timezones || [{ name: 'America/Los_Angeles', label: 'Pacific Time (Los Angeles)' }];
     const backendPort = window.__HOUSE_BOOT__?.lan?.port || 5200;
     const lanBase = `http://${remote.lanIp}:${backendPort}`;
-    const homeCamUrl = `${lanBase}/?mode=cameras`;
-    const remoteCamUrl = remote.tailscaleActive ? `http://${remote.tailscaleIp}:${backendPort}/?mode=cameras` : '';
+    const homeCamUrl = `${lanBase}/cameras`;
+    const publicBaseClean = String(settings.publicBaseUrl || '').trim().replace(/\/+$/, '');
+    const remoteCamUrl = publicBaseClean
+      ? `${publicBaseClean}/cameras`
+      : (remote.tailscaleActive ? `http://${remote.tailscaleIp}:${backendPort}/cameras` : '');
+    const remoteIsHttps = remoteCamUrl.startsWith('https://');
 
     // 1. Cameras List + Auto-Scan + Reorder
     const scanBtn = h('button.cam-btn.primary', {
@@ -2386,14 +2462,19 @@ export async function bootCameras(root) {
       onclick: async () => {
         try {
           const cur = await call('system.autostart');
+          if (cur?.systemd) {
+            showToast('24/7 systemd service is always enabled on this Linux server', 'ok');
+            return;
+          }
           const next = await call('system.autostart', { enable: !cur?.enabled });
           autostartBtn.replaceChildren(icon('zap', 15), h('span', next?.enabled ? 'Windows 24/7 Auto-Start: ON' : 'Enable Windows Auto-Start'));
           showToast(next?.enabled ? 'Auto-start enabled on Windows login!' : 'Auto-start disabled', 'ok');
         } catch (e) { showToast(e.message, 'error'); }
       },
-    }, icon('zap', 15), h('span', 'Windows 24/7 Auto-Start'));
+    }, icon('zap', 15), h('span', '24/7 Auto-Start'));
     call('system.autostart').then((s) => {
-      if (s) autostartBtn.replaceChildren(icon('zap', 15), h('span', s.enabled ? 'Windows 24/7 Auto-Start: ON' : 'Enable Windows Auto-Start'));
+      if (s?.systemd) autostartBtn.replaceChildren(icon('zap', 15), h('span', '24/7 Linux systemd: ON'));
+      else if (s) autostartBtn.replaceChildren(icon('zap', 15), h('span', s.enabled ? 'Windows 24/7 Auto-Start: ON' : 'Enable Windows Auto-Start'));
     }).catch(() => {});
 
     const phoneCard = h('div.cam-card',
@@ -2407,20 +2488,22 @@ export async function bootCameras(root) {
             h('p.cam-muted', 'Scan on iPhone → Safari → Share → "Add to Home Screen" for a native full-screen Security Cameras app.'),
           ),
         ),
-        remote.tailscaleActive
+        remoteCamUrl
           ? h('div.cam-qr-box',
               createQRCodeSVG(remoteCamUrl, 132),
               h('div.cam-qr-meta',
-                h('strong', 'Away-From-Home (Tailscale Active)'),
+                h('strong', remoteIsHttps ? 'Away-From-Home HTTPS (Tailscale Active)' : 'Away-From-Home (Tailscale Active)'),
                 h('code', remoteCamUrl),
-                h('p.cam-muted', 'Works on 5G/cellular anywhere in the world — end-to-end encrypted, zero open router ports.'),
+                h('p.cam-muted', remoteIsHttps
+                  ? 'Works on 5G/cellular anywhere with trusted HTTPS — enables iPhone Safari 2-way mic talk & Kin live embeds with zero open router ports.'
+                  : 'Works on 5G/cellular anywhere in the world — end-to-end encrypted, zero open router ports.'),
               ),
             )
           : h('div.cam-remote-tip',
               h('strong', 'Watch Anywhere (5G / Cellular / Kin HTTPS)'),
               h('ol',
-                h('li', 'Install free Tailscale on this PC and your phone — your private 100.x.y.z QR code appears here automatically.'),
-                h('li', 'For live cameras inside HTTPS Kin away from home, enable Tailscale Serve HTTPS or a Cloudflare Tunnel and paste the HTTPS URL above.'),
+                h('li', 'Install free Tailscale on this server and your phone — your private QR code appears here automatically.'),
+                h('li', 'For live cameras inside HTTPS Kin and iPhone Safari 2-way mic talk, enable Tailscale Serve HTTPS and save the HTTPS URL above.'),
                 h('li', 'Install the free "ntfy" iPhone app + subscribe to your topic above for instant lock-screen motion snapshots.'),
               ),
             ),

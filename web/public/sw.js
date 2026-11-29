@@ -1,5 +1,5 @@
 // Network-first Service Worker for House Control PWA + Security Camera Alerts
-const CACHE_NAME = 'house-control-pwa-v2';
+const CACHE_NAME = 'house-control-pwa-v4';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

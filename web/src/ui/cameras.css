@@ -1,10 +1,16 @@
 /* Girafit-Grade Local Security Cameras & 24/7 NVR Suite + Kin & Home-Hub Embed Themes */
 
+html.mode-cameras,
 html.mode-cameras body {
+  height: 100%;
+  height: 100dvh;
+  min-height: 100dvh;
   background: var(--cam-bg, var(--bg));
 }
 
 html.mode-cameras #app {
+  height: 100%;
+  height: 100dvh;
   padding: 0;
   display: block;
 }
@@ -62,8 +68,9 @@ html[data-cam-theme="kin-dark"] {
 .cam-app {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100%;
+  height: 100dvh;
   width: 100%;
   max-width: 100vw;
   background: radial-gradient(90% 50% at 50% 0%, rgba(36, 74, 148, 0.28), transparent 70%), var(--cam-bg, var(--bg));
@@ -226,9 +233,39 @@ html[data-cam-theme="kin-dark"] {
   justify-content: center;
 }
 
-/* ---- Room Filter Pills ---- */
+/* ---- Room Filter Pills & Mobile Density Switcher ---- */
 .cam-live-wrap { max-width: 1680px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
-.cam-room-bar { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.cam-room-bar { display: flex; justify-content: space-between; gap: 8px; align-items: center; min-width: 0; }
+.cam-room-scroll {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  -webkit-overflow-scrolling: touch;
+}
+.cam-room-scroll::-webkit-scrollbar { display: none; }
+.cam-mobile-density {
+  display: none;
+  flex: none;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--cam-line, var(--line));
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+.cam-density-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cam-muted, var(--muted));
+  transition: background 140ms ease, color 140ms ease;
+}
+.cam-density-btn.active { background: var(--cam-accent, var(--accent)); color: #fff; }
 .cam-filter-pill {
   display: inline-flex;
   align-items: center;
@@ -237,6 +274,8 @@ html[data-cam-theme="kin-dark"] {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex: none;
   background: var(--glass);
   border: 1px solid var(--cam-line, var(--line));
   color: var(--cam-muted, var(--muted));
@@ -259,6 +298,7 @@ html[data-cam-theme="kin-dark"] {
 }
 @media (max-width: 780px) {
   .cam-grid { grid-template-columns: 1fr; }
+  .cam-grid.mobile-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hide-sm { display: none; }
 }
 
@@ -370,7 +410,36 @@ html[data-cam-theme="kin-dark"] {
 }
 .cam-chip.is-live { color: #6ee7b7; border-color: rgba(52, 211, 153, 0.42); background: rgba(16, 185, 129, 0.14); }
 .cam-chip.connecting { color: #fde68a; border-color: rgba(250, 204, 21, 0.38); }
+.cam-chip.offline { color: #94a3b8; border-color: rgba(148, 163, 184, 0.28); background: rgba(15, 23, 42, 0.68); }
 .cam-chip.error { color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); }
+
+/* Floating glass quick-actions shown on mobile video corner (replaces bulky footer bar) */
+.cam-tile-quick {
+  display: none;
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  gap: 5px;
+  align-items: center;
+  z-index: 6;
+}
+.cam-float-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: rgba(9, 13, 24, 0.66);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f1f5f9;
+  transition: transform 90ms ease, background 140ms ease;
+}
+.cam-float-btn:active { transform: scale(0.92); }
+.cam-float-btn.active { background: rgba(61, 139, 255, 0.55); border-color: rgba(147, 197, 253, 0.7); color: #fff; }
+.cam-float-btn.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); background: rgba(69, 10, 10, 0.55); }
 
 .cam-tile-foot, .cam-embed-foot {
   display: flex;
@@ -452,35 +521,7 @@ html[data-cam-theme="kin-dark"] {
   color: transparent;
 }
 
-/* ---- Responsive Mobile Phone Ergonomics (320px - 560px) ---- */
-@media (max-width: 560px) {
-  .cam-header {
-    padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px;
-    gap: 6px;
-  }
-  .cam-header-left, .cam-header-right { gap: 5px; }
-  .cam-back-home { padding: 6px 8px; }
-  .cam-back-home span { display: none; }
-  .cam-brand { gap: 6px; }
-  .cam-brand-title { font-size: 14px; }
-  .cam-pill-badge { font-size: 10px; padding: 2px 7px; }
-  .cam-head-btn { padding: 6px 8px; font-size: 12px; gap: 4px; }
-  .cam-main { padding: 10px; }
-  .cam-tabbar {
-    padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
-    gap: 2px;
-  }
-  .cam-tab { font-size: 10px; padding: 6px 2px; }
-  .cam-tile-foot { padding: 6px; gap: 4px; }
-  .cam-icon-btn { flex: 1; min-width: 0; width: auto; height: 36px; }
-  .cam-copy-row { flex-direction: column; align-items: stretch; }
-  .cam-seg-btn { padding: 5px 8px; font-size: 11px; }
-  .cam-pb-toolbar > .cam-row-gap { width: 100%; }
-  .cam-pb-toolbar > .cam-select,
-  .cam-pb-toolbar > .cam-date-input { flex: 1 1 100%; width: 100%; }
-  .cam-pb-toolbar > .cam-seg { width: 100%; }
-  .cam-pb-toolbar > .cam-seg > .cam-seg-btn { flex: 1; text-align: center; }
-}
+/* Mobile & Landscape responsive overrides live at the bottom of this file */
 
 /* ---- Focused Single-Camera Girafit View ---- */
 .cam-focus { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
@@ -513,7 +554,6 @@ html[data-cam-theme="kin-dark"] {
 .cam-action-bar { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
 .cam-action-bar.seven { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 @media (max-width: 780px) { .cam-action-bar, .cam-action-bar.seven { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (max-width: 480px) { .cam-action-bar, .cam-action-bar.seven { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
 .cam-subcard {
   padding: 12px;
@@ -687,6 +727,11 @@ html[data-cam-theme="kin-dark"] {
 .cam-tl-hours { display: flex; justify-content: space-between; font-size: 11px; color: var(--cam-muted, var(--muted)); font-variant-numeric: tabular-nums; }
 
 /* ---- Events & Album ---- */
+.cam-events-toolbar { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; }
+.cam-events-row1 { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.cam-events-row1 > .cam-select { flex: 1 1 140px; min-width: 120px; }
+.cam-seg-scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.cam-seg-scroll::-webkit-scrollbar { display: none; }
 .cam-date-group { display: flex; flex-direction: column; gap: 10px; }
 .cam-group-title { margin: 0; font-size: 13px; color: var(--cam-muted, var(--muted)); text-transform: uppercase; letter-spacing: 0.04em; }
 .cam-events-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
@@ -833,3 +878,105 @@ html[data-cam-theme="kin-dark"] {
 .cam-toast.ok { border-color: rgba(52, 211, 153, 0.55); color: #a7f3d0; }
 .cam-toast.warn { border-color: rgba(245, 158, 11, 0.55); color: #fde68a; }
 .cam-toast.error, .cam-toast.danger { border-color: rgba(239, 68, 68, 0.6); color: #fecaca; }
+
+/* ---- Responsive Mobile Phone Ergonomics (iPhone 16 / 320px - 640px) ---- */
+@media (max-width: 640px) {
+  .cam-header {
+    padding: calc(4px + env(safe-area-inset-top, 0px)) 10px 6px;
+    gap: 5px;
+  }
+  .cam-header-left, .cam-header-right { gap: 5px; }
+  .cam-back-home { padding: 5px 7px; border-radius: 9px; }
+  .cam-back-home span { display: none; }
+  .cam-brand { gap: 5px; }
+  .cam-brand-title { font-size: 14px; }
+  .cam-pill-badge { font-size: 10px; padding: 2px 7px; }
+  .cam-head-btn { padding: 5px 8px; font-size: 11.5px; gap: 4px; border-radius: 9px; }
+
+  .cam-main { padding: 6px 8px 10px; }
+  .cam-live-wrap { gap: 6px; }
+  .cam-filter-pill { padding: 4px 10px; font-size: 11.5px; }
+  .cam-mobile-density { display: inline-flex; }
+
+  /* Edge-to-edge full-screen video tiles with floating glass actions instead of 50px footer slabs */
+  .cam-grid { gap: 8px; }
+  .cam-tile { border-radius: 14px; box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.5); }
+  .cam-tile-foot { display: none; }
+  .cam-tile-quick { display: inline-flex; }
+  .cam-tile-stage::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 42px;
+    background: linear-gradient(0deg, rgba(0, 0, 0, 0.52), transparent);
+    pointer-events: none;
+    z-index: 3;
+  }
+  .cam-tile-top { padding: 6px 8px; gap: 6px; }
+  .cam-tile-badges, .cam-tile-meta { gap: 4px; }
+  .cam-tile-name { font-size: 12.5px; }
+  .cam-chip { font-size: 10px; padding: 1.5px 6px; }
+
+  /* 2-Up Compact Multi-Cam Wall (fits 6+ cameras on 1 iPhone screen) */
+  .cam-grid.mobile-cols-2 { gap: 6px; }
+  .cam-grid.mobile-cols-2 .cam-tile { border-radius: 11px; }
+  .cam-grid.mobile-cols-2 .cam-tile-stage { aspect-ratio: 16 / 10; }
+  .cam-grid.mobile-cols-2 .hide-m2 { display: none; }
+  .cam-grid.mobile-cols-2 .cam-tile-top { padding: 5px 6px; gap: 4px; }
+  .cam-grid.mobile-cols-2 .cam-tile-name {
+    font-size: 11px;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cam-grid.mobile-cols-2 .cam-chip { font-size: 9.5px; padding: 1px 5px; }
+  .cam-grid.mobile-cols-2 .cam-float-btn { width: 26px; height: 26px; }
+  .cam-grid.mobile-cols-2 .cam-tile-quick { right: 5px; bottom: 5px; }
+
+  /* Flush Native iOS Dock Tab Bar (eliminates dead dark slab beneath labels) */
+  .cam-tabbar {
+    padding: 4px 4px max(6px, calc(env(safe-area-inset-bottom, 0px) - 14px));
+    gap: 2px;
+  }
+  .cam-tab { font-size: 10px; padding: 4px 2px; gap: 2px; border-radius: 10px; }
+  .cam-unread-dot { top: 0; right: calc(50% - 19px); min-width: 15px; height: 15px; font-size: 9px; }
+
+  /* Focused Single-Camera View: Video + Zoom + All 7 Controls above the fold */
+  .cam-focus { gap: 8px; }
+  .cam-focus-top { gap: 6px; }
+  .cam-focus-title { font-size: 14px; gap: 6px; }
+  .cam-focus-stage { border-radius: 14px; }
+  .cam-zoom-bar { padding: 6px 10px; gap: 8px; border-radius: 10px; }
+  .cam-action-bar, .cam-action-bar.seven { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .cam-action-btn { padding: 8px 4px; border-radius: 11px; font-size: 11px; gap: 4px; }
+  .cam-hw-controls, .cam-card { padding: 10px 12px; border-radius: 14px; gap: 10px; }
+  .cam-subtabs { padding-bottom: 7px; gap: 4px; }
+  .cam-subtab { padding: 5px 9px; font-size: 11.5px; }
+
+  /* Events, Album & Playback compact mobile space utilization */
+  .cam-events-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .cam-evt-body { padding: 8px; gap: 5px; }
+  .cam-evt-head { font-size: 11.5px; gap: 4px; }
+  .cam-evt-msg { font-size: 11px; }
+  .cam-icon-btn { flex: 1; min-width: 0; width: auto; height: 34px; }
+  .cam-copy-row { flex-direction: column; align-items: stretch; }
+  .cam-seg-btn { padding: 4px 8px; font-size: 11px; }
+  .cam-pb-toolbar > .cam-row-gap { width: 100%; }
+  .cam-pb-toolbar > .cam-select,
+  .cam-pb-toolbar > .cam-date-input { flex: 1 1 100%; width: 100%; }
+  .cam-pb-toolbar > .cam-seg { width: 100%; }
+  .cam-pb-toolbar > .cam-seg > .cam-seg-btn { flex: 1; text-align: center; }
+  .cam-toast { bottom: 64px; }
+}
+
+/* Landscape phone view (auto 2-column wall + ultra-slim chrome) */
+@media (max-height: 460px) and (orientation: landscape) {
+  .cam-header { padding: 4px 12px; }
+  .cam-main { padding: 6px 10px; }
+  .cam-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .cam-tile-foot { display: none; }
+  .cam-tile-quick { display: inline-flex; }
+  .cam-tabbar { padding: 3px 8px; }
+  .cam-tab { flex-direction: row; gap: 5px; padding: 4px 6px; }
+}
