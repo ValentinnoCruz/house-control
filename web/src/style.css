@@ -345,6 +345,7 @@ html.native .card { width: auto; height: auto; box-shadow:
 .list-head .title { flex: 1; }
 .list-head b { color: var(--text); font-weight: 600; }
 .pill {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; flex: none;
   height: 26px; padding: 0 11px; border-radius: 999px;
   font-size: 11.5px; font-weight: 600; color: var(--muted);
   background: var(--glass); border: 1px solid var(--line);
@@ -1051,7 +1052,9 @@ html.ios .fatal { margin: calc(env(safe-area-inset-top, 0px) + 20px) 16px 0; wid
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 .sched-main b {
   font-size: 12.5px;
@@ -1386,6 +1389,11 @@ html.ios .fatal { margin: calc(env(safe-area-inset-top, 0px) + 20px) 16px 0; wid
   font-size: 10.5px !important;
   color: #93c5fd !important;
   user-select: all;
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .activity-row {
   display: flex;
@@ -2545,6 +2553,148 @@ html.ios .card .panel-toast {
     left: 14px;
     right: 14px;
   }
+}
+
+/* ---------- Room-Aware Camera Cards & iPhone Push Setup Card ---------- */
+
+.cam-group-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.cam-group-bar .group-label.collapsible {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+}
+.cam-room-card {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 10px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.14), rgba(255, 255, 255, 0.04));
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  transition: border-color 180ms, background 180ms;
+}
+.cam-room-card:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(255, 255, 255, 0.06));
+}
+.cam-room-thumb {
+  position: relative;
+  flex: none;
+  width: 88px;
+  height: 54px;
+  border-radius: 11px;
+  overflow: hidden;
+  background: #070b15;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.cam-room-thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.cam-room-fallback {
+  color: #7dd3fc;
+  display: grid;
+  place-items: center;
+}
+.cam-room-badge {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  background: rgba(10, 14, 26, 0.86);
+  color: #cbd5e1;
+}
+.cam-room-badge.live {
+  background: rgba(16, 185, 129, 0.9);
+  color: #052e16;
+}
+.cam-room-badge.privacy {
+  background: rgba(245, 158, 11, 0.92);
+  color: #271502;
+}
+.cam-room-meta {
+  flex: 1;
+  min-width: 0;
+}
+.cam-room-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cam-room-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cam-room-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.push-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.push-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 680px) {
+  .cam-room-thumb {
+    width: 74px;
+    height: 46px;
+  }
+  .cam-room-actions .pill.tiny {
+    padding: 0 9px;
+    height: 30px;
+    min-height: 30px;
+  }
+}
+html.ios .card .cam-room-thumb {
+  width: 74px;
+  height: 46px;
+}
+html.ios .card .cam-room-actions .pill.tiny {
+  padding: 0 9px;
+  height: 30px;
+  min-height: 30px;
 }
 
 

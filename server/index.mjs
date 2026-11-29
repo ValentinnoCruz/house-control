@@ -1576,7 +1576,7 @@ async function createSurfaceKioskShortcut() {
     'title House Control Surface Kiosk Launcher',
     `wscript.exe "${vbsPath}"`,
     'timeout /t 2 /nobreak >nul',
-    'start "" msedge.exe --app="http://localhost:5199/?surface=1" --start-fullscreen',
+    `start "" msedge.exe --app="http://localhost:${PORT}/?surface=1" --start-fullscreen`,
   ].join('\r\n');
   fs.writeFileSync(batPath, batContent, 'utf8');
 
@@ -1589,6 +1589,166 @@ async function createSurfaceKioskShortcut() {
   });
   logEvent('Created Surface 7 Fullscreen Kiosk shortcut on Desktop', 'system');
   return { ok: true, shortcutPath: DESKTOP_KIOSK_LNK, batPath };
+}
+
+function getWatchdogStatus() {
+  const scriptPath = path.join(ROOT_DIR, 'scripts', 'watchdog.ps1');
+  if (process.platform !== 'win32') {
+    return new Promise((resolve) => {
+      execFile('systemctl', ['is-active', 'house-control'], { timeout: 2500 }, (err, stdout) => {
+        const active = !err && String(stdout || '').trim() === 'active';
+        resolve({ supported: true, platform: process.platform, installed: active, taskName: 'house-control.service', scriptPath: path.join(ROOT_DIR, 'scripts', 'house-control.service') });
+      });
+    });
+  }
+  return new Promise((resolve) => {
+    execFile('schtasks', ['/Query', '/TN', 'HouseControlWatchdog'], { timeout: 3000, windowsHide: true }, (err) => {
+      resolve({ supported: true, platform: 'win32', installed: !err, taskName: 'HouseControlWatchdog', scriptPath });
+    });
+  });
+}
+
+async function installWatchdogTask() {
+  if (process.platform !== 'win32') {
+    return await getWatchdogStatus();
+  }
+  const installer = path.join(ROOT_DIR, 'scripts', 'install-watchdog-task.ps1');
+  if (!fs.existsSync(installer)) throw new Error('Missing scripts/install-watchdog-task.ps1');
+  await new Promise((resolve, reject) => {
+    execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', installer], { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+      if (err) reject(new Error(String(stderr || stdout || err.message).trim()));
+      else resolve();
+    });
+  });
+  logEvent('Enabled Windows Always-On Watchdog scheduled task (HouseControlWatchdog)', 'system');
+  return await getWatchdogStatus();
+}
+
+function resolveCameraRoom(rawRoom, rooms = []) {
+  if (!rooms.length) return null;
+  const raw = String(rawRoom || '').trim().toLowerCase();
+  if (!raw) return rooms[0];
+  const exact = rooms.find((r) => String(r.id || '').toLowerCase() === raw || String(r.name || '').toLowerCase() === raw);
+  if (exact) return exact;
+  if (/^(in|inside|indoor|home|main|couch|tv)$/i.test(raw)) {
+    return rooms.find((r) => /living|lounge|family/i.test(`${r.id} ${r.name}`)) || rooms[0];
+  }
+  if (/^(out|outside|outdoor|front|porch|driveway|yard|door|exterior)$/i.test(raw)) {
+    return rooms.find((r) => /entry|porch|front|garage/i.test(`${r.id} ${r.name}`)) || rooms[0];
+  }
+  if (raw.length >= 3) {
+    const sub = rooms.find((r) => `${r.id} ${r.name}`.toLowerCase().includes(raw));
+    if (sub) return sub;
+  }
+  return rooms[0];
+}
+
+function syncCameraPinsToPlan() {
+  const prev = plans.currentPlanObject();
+  const rooms = prev.rooms || [];
+  if (!rooms.length) return { ok: true, added: 0, total: (prev.cameras || []).length, cameras: prev.cameras || [] };
+  const nextPlan = JSON.parse(JSON.stringify(prev));
+  if (!Array.isArray(nextPlan.cameras)) nextPlan.cameras = [];
+  const existingKeys = new Set();
+  for (const pc of nextPlan.cameras) {
+    if (pc.cameraId) existingKeys.add(pc.cameraId);
+    if (pc.id) existingKeys.add(pc.id);
+  }
+  const perRoomCount = new Map();
+  for (const pc of nextPlan.cameras) {
+    perRoomCount.set(pc.room, (perRoomCount.get(pc.room) || 0) + 1);
+  }
+  let added = 0;
+  for (const cam of cameras.listPayload().cameras) {
+    if (existingKeys.has(cam.id)) continue;
+    const rm = resolveCameraRoom(cam.room, rooms) || rooms[0];
+    const [rx, rz, rw, rd] = rm.rect || [0, 0, 3, 3];
+    const idx = perRoomCount.get(rm.id) || 0;
+    perRoomCount.set(rm.id, idx + 1);
+    const isOuter = /^(out|outside|outdoor|front|porch|driveway|yard|exterior)$/i.test(String(cam.room || '').trim());
+    const px = isOuter
+      ? Math.round((rx + rw * 0.5 + (idx % 2) * 0.4) * 100) / 100
+      : Math.round((rx + 0.35 + (idx % 2) * Math.max(0.4, rw - 0.7)) * 100) / 100;
+    const pz = isOuter
+      ? Math.round((rz + Math.max(0.25, rd - 0.25)) * 100) / 100
+      : Math.round((rz + 0.35 + Math.floor(idx / 2) * 0.5) * 100) / 100;
+    nextPlan.cameras.push({
+      id: cam.id,
+      cameraId: cam.id,
+      name: cam.name || cam.id,
+      room: rm.id,
+      pos: [px, pz],
+      y: Math.max(1.8, (nextPlan.wallHeight ?? 2.6) - 0.35),
+      rot: isOuter ? 0 : 45,
+      locked: false,
+    });
+    existingKeys.add(cam.id);
+    added++;
+  }
+  if (added > 0) {
+    plans.createSnapshot(prev, 'Before auto-pinning cameras');
+    writeJSON(FILES.plan, nextPlan);
+    plans.select('custom');
+    logEvent(`Auto-pinned ${added} security camera(s) into 3D floor plan`, 'camera');
+  }
+  return { ok: true, added, total: nextPlan.cameras.length, cameras: nextPlan.cameras };
+}
+
+async function getSystemHealthPayload() {
+  const camPayload = cameras.listPayload();
+  return {
+    ok: true,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    memoryMB: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    camerasTotal: camPayload.cameras.length,
+    camerasOnline: camPayload.cameras.filter((c) => c.status?.online).length,
+    goveeCount: govee.devices.size,
+    go2rtcReady: Boolean(cameras.go2rtcReady),
+    aiReady: Boolean(cameras.aiReady),
+    watchdog: await getWatchdogStatus(),
+  };
+}
+
+function getQuickShortcutsManifest() {
+  const lanIp = primaryLanIp();
+  const rem = cameras.getRemoteAccessInfo();
+  const plan = plans.currentPlanObject();
+  const lanBase = `http://${lanIp}:${PORT}`;
+  const tailscaleBase = rem.tailscaleIp ? `http://${rem.tailscaleIp}:${PORT}` : '';
+  const preferredBase = tailscaleBase || lanBase;
+  return {
+    lanBase,
+    tailscaleBase,
+    preferredBase,
+    shortcuts: {
+      all: [
+        { label: 'All Lights Toggle', path: '/api/quick/all/toggle' },
+        { label: 'All Lights ON', path: '/api/quick/all/on' },
+        { label: 'All Lights OFF', path: '/api/quick/all/off' },
+      ],
+      presets: [
+        { label: 'Living Room: Movie Glow', path: '/api/quick/preset/movie' },
+        { label: 'Living Room: Cozy 2400K', path: '/api/quick/preset/cozy' },
+        { label: 'Living Room: Bright 100%', path: '/api/quick/preset/bright' },
+      ],
+      cameras: [
+        { label: 'Arm Cameras', path: '/api/quick/cameras/arm' },
+        { label: 'Disarm Cameras', path: '/api/quick/cameras/disarm' },
+        { label: 'Toggle Camera Arming', path: '/api/quick/cameras/toggle' },
+      ],
+      scenes: (plan.scenes || []).slice(0, 8).map((s) => ({
+        id: s.id,
+        label: `Scene: ${s.name}`,
+        path: `/api/quick/scene/${encodeURIComponent(s.id)}`,
+      })),
+      rooms: (plan.rooms || []).filter((r) => (plan.lights || []).some((l) => !l.disabled && l.room === r.id)).slice(0, 8).map((r) => ({
+        id: r.id,
+        label: `Toggle ${r.name}`,
+        path: `/api/quick/room/${encodeURIComponent(r.id)}/toggle`,
+      })),
+    },
+  };
 }
 
 class ScheduleManager {
@@ -2156,6 +2316,58 @@ async function handleBridgeMessage(msg) {
       return { weather: w, ...w };
     }
 
+    case 'cameras.syncPins': {
+      return syncCameraPinsToPlan();
+    }
+
+    case 'push.info': {
+      const payload = cameras.listPayload();
+      const s = payload.settings || {};
+      const rem = payload.remote || {};
+      return {
+        ntfyUrl: s.ntfyUrl || 'https://ntfy.sh',
+        ntfyTopic: s.ntfyTopic || '',
+        pushoverUser: s.pushoverUser || '',
+        hasPushoverToken: Boolean(s.hasPushoverToken),
+        webhookUrl: s.webhookUrl || '',
+        publicBaseUrl: s.publicBaseUrl || '',
+        tailscaleIp: rem.tailscaleIp || '',
+        clickUrl: cameras.buildAlertClickUrl(cameras.state.cameras[0]?.id || ''),
+      };
+    }
+
+    case 'push.save': {
+      cameras.updateGlobalSettings(msg.patch || msg);
+      const payload = cameras.listPayload();
+      const s = payload.settings || {};
+      return {
+        ok: true,
+        ntfyUrl: s.ntfyUrl || 'https://ntfy.sh',
+        ntfyTopic: s.ntfyTopic || '',
+        pushoverUser: s.pushoverUser || '',
+        hasPushoverToken: Boolean(s.hasPushoverToken),
+        webhookUrl: s.webhookUrl || '',
+        publicBaseUrl: s.publicBaseUrl || '',
+        clickUrl: cameras.buildAlertClickUrl(cameras.state.cameras[0]?.id || ''),
+      };
+    }
+
+    case 'push.test': {
+      return await cameras.sendTestPush(msg.cameraId || '');
+    }
+
+    case 'system.health': {
+      return await getSystemHealthPayload();
+    }
+
+    case 'system.watchdogStatus': {
+      return await getWatchdogStatus();
+    }
+
+    case 'system.installWatchdog': {
+      return await installWatchdogTask();
+    }
+
     case 'system.activity': {
       const ip = primaryLanIp();
       const log = recentEvents.slice(-50).reverse();
@@ -2468,6 +2680,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && url.pathname === '/api/health') {
+    const health = await getSystemHealthPayload();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(health));
+    return;
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/boot') {
     const ip = primaryLanIp();
     const rem = cameras.getRemoteAccessInfo();
@@ -2547,12 +2766,24 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Zero-Auth LAN Quick Webhooks for Stream Deck, iOS Shortcuts, NFC tags & Windows Hotkeys
+  // Zero-Auth LAN / Tailscale Quick Webhooks for Stream Deck, iOS Shortcuts, NFC tags & Windows Hotkeys
+  if (req.method === 'GET' && url.pathname === '/api/quick/manifest') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(getQuickShortcutsManifest(), null, 2));
+    return;
+  }
+
   if ((req.method === 'GET' || req.method === 'POST') && url.pathname.startsWith('/api/quick/')) {
     const parts = url.pathname.slice('/api/quick/'.length).split('/').filter(Boolean).map(decodeURIComponent);
     const [kind, targetId, action = 'on', val] = parts;
     const plan = plans.currentPlanObject();
     const lights = (plan.lights || []).filter((x) => !x.disabled);
+    const links = activeLinks();
+    const isLightOn = (lightId) => {
+      const link = links.get(lightId);
+      if (link?.service === 'govee') return Boolean(govee.states.get(link.id)?.on);
+      return false;
+    };
     const lightsUpdate = {};
 
     try {
@@ -2562,25 +2793,58 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ ok: true, kind: 'scene', scene: targetId }));
         return;
       }
-      if (kind === 'all') {
-        const on = (targetId || action) !== 'off';
+      if (kind === 'cameras') {
+        const mode = (targetId || 'toggle').toLowerCase();
+        const nextArmed = mode === 'toggle' ? !cameras.state.armed : (mode !== 'disarm' && mode !== 'off');
+        cameras.updateGlobalSettings({ armed: nextArmed });
+        logEvent(`Quick Webhook: Cameras ${nextArmed ? 'ARMED' : 'DISARMED'}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, kind: 'cameras', armed: nextArmed }));
+        return;
+      }
+      if (kind === 'preset' && targetId) {
+        const livingRoom = (plan.rooms || []).find((r) => /living|lounge|family|main|great/i.test(`${r.id} ${r.name}`)) || plan.rooms?.[0];
+        const targets = livingRoom ? lights.filter((l) => l.room === livingRoom.id) : lights;
+        const colors = ['#7c3aed', '#f59e0b', '#ec4899', '#3b82f6'];
+        for (let idx = 0; idx < targets.length; idx++) {
+          const l = targets[idx];
+          const caps = l.capabilities || [];
+          let patch;
+          if (targetId === 'movie') {
+            patch = caps.includes('color')
+              ? { on: true, brightness: 0.22, color: colors[idx % colors.length] }
+              : { on: true, brightness: 0.16, temp: 2200, color: null };
+          } else if (targetId === 'cozy') {
+            patch = { on: true, brightness: 0.48, temp: 2400, color: null };
+          } else {
+            patch = { on: true, brightness: 1.0, temp: 4800, color: null };
+          }
+          lightsUpdate[l.id] = patch;
+          await handleBridgeMessage({ type: 'command', kind: 'light', id: l.id, patch, state: patch }).catch(() => {});
+        }
+        logEvent(`Quick Webhook: Preset "${targetId}"`);
+      } else if (kind === 'all') {
+        const mode = (targetId || action || 'toggle').toLowerCase();
+        const anyOn = lights.some((l) => isLightOn(l.id));
+        const on = mode === 'toggle' ? !anyOn : mode !== 'off';
         for (const l of lights) {
           lightsUpdate[l.id] = { on };
           await handleBridgeMessage({ type: 'command', kind: 'light', id: l.id, patch: { on }, state: { on } }).catch(() => {});
         }
         logEvent(`Quick Webhook: All lights ${on ? 'ON' : 'OFF'}`);
       } else if (kind === 'room' && targetId) {
-        const on = action !== 'off';
         const roomLights = lights.filter((l) => l.room === targetId);
+        const anyOn = roomLights.some((l) => isLightOn(l.id));
+        const on = action === 'toggle' ? !anyOn : action !== 'off';
         for (const l of roomLights) {
           const patch = { on };
           if (action === 'dim' && val) patch.brightness = Math.max(0.05, Math.min(1, Number(val) / 100));
           lightsUpdate[l.id] = patch;
           await handleBridgeMessage({ type: 'command', kind: 'light', id: l.id, patch, state: patch }).catch(() => {});
         }
-        logEvent(`Quick Webhook: Room "${targetId}" → ${action}`);
+        logEvent(`Quick Webhook: Room "${targetId}" → ${action === 'toggle' ? (on ? 'ON' : 'OFF') : action}`);
       } else if (kind === 'light' && targetId) {
-        const on = action !== 'off';
+        const on = action === 'toggle' ? !isLightOn(targetId) : action !== 'off';
         const patch = { on };
         if (action === 'dim' && val) patch.brightness = Math.max(0.05, Math.min(1, Number(val) / 100));
         lightsUpdate[targetId] = patch;

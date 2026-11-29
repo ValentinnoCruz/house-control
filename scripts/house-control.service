@@ -1,0 +1,16 @@
+[Unit]
+Description=House Control 3D Smart Home & Local Camera NVR Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/house-control
+ExecStart=/usr/bin/env node server/index.mjs
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+Environment=BACKEND_PORT=5200
+
+[Install]
+WantedBy=multi-user.target
