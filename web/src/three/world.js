@@ -21,8 +21,9 @@ const EL_MAX = 82;
 const ZOOM_MIN = 0.4;      // closest
 const ZOOM_MAX = 1.4;
 
-export function createWorld(canvas, config, store, { onHover, onPick, onMove, editable = false, background = STAGE_BG }) {
+export function createWorld(canvas, config, store, { onHover, onPick, onMove, editable = false, selectable = false, background = STAGE_BG }) {
   let isEditable = Boolean(editable);
+  const isSelectable = Boolean(selectable);
   let cutawayMode = localStorage.getItem('house-control:cutaway') || 'auto'; // 'auto' | 'low' | 'full'
   let lightingMode = localStorage.getItem('house-control:lighting') || 'night'; // 'night' | 'day' | 'auto'
   let weatherMode = localStorage.getItem('house-control:weather') || 'clear'; // 'clear' | 'rain' | 'snow' | 'stars'
@@ -100,22 +101,44 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
 
   const cameraPins = new Map();
   const cameraHits = [];
-  const planCameras = (config.cameras && config.cameras.length)
-    ? config.cameras
-    : ((typeof window !== 'undefined' && window.__HOUSE_BOOT__?.cameras?.cameras) || []).map((bc, i) => {
-      const rm = config.rooms.find((r) => (r.id || '').toLowerCase() === (bc.room || '').toLowerCase()
-        || (r.name || '').toLowerCase().includes((bc.room || '').toLowerCase())) || config.rooms[0];
-      return {
-        id: bc.id || `cam.${i + 1}`,
-        cameraId: bc.id,
-        name: bc.name || bc.id,
-        room: rm?.id || config.rooms[0]?.id,
-        pos: rm ? [rm.x + 0.32 + (i % 3) * 0.4, rm.z + 0.32] : [center.x, center.z],
-        y: Math.max(1.8, H - 0.35),
-        rot: 45,
-        locked: false,
-      };
+  const findCameraRoom = (rawRoom) => {
+    const raw = String(rawRoom || '').trim().toLowerCase();
+    if (!raw) return config.rooms[0];
+    const exact = config.rooms.find((r) => (r.id || '').toLowerCase() === raw || (r.name || '').toLowerCase() === raw);
+    if (exact) return exact;
+    if (/^(in|inside|indoor|home|main|couch|tv)$/i.test(raw)) {
+      return config.rooms.find((r) => /living|lounge|family/i.test(`${r.id} ${r.name}`)) || config.rooms[0];
+    }
+    if (/^(out|outside|outdoor|front|porch|driveway|yard|door|exterior)$/i.test(raw)) {
+      return config.rooms.find((r) => /entry|porch|front|garage/i.test(`${r.id} ${r.name}`)) || config.rooms[0];
+    }
+    if (raw.length >= 3) {
+      const sub = config.rooms.find((r) => `${r.id} ${r.name}`.toLowerCase().includes(raw));
+      if (sub) return sub;
+    }
+    return config.rooms[0];
+  };
+  const mergedCameras = [...(config.cameras || [])];
+  const seenCamIds = new Set(mergedCameras.flatMap((c) => [c.cameraId, c.id].filter(Boolean)));
+  const bootCameras = (typeof window !== 'undefined' && window.__HOUSE_BOOT__?.cameras?.cameras) || [];
+  bootCameras.forEach((bc, i) => {
+    if (seenCamIds.has(bc.id)) return;
+    const rm = findCameraRoom(bc.room);
+    const isOuter = /^(out|outside|outdoor|front|porch|driveway|yard|exterior)$/i.test(String(bc.room || '').trim());
+    mergedCameras.push({
+      id: bc.id || `cam.${i + 1}`,
+      cameraId: bc.id,
+      name: bc.name || bc.id,
+      room: rm?.id || config.rooms[0]?.id,
+      pos: rm
+        ? (isOuter ? [rm.x + rm.w * 0.5, rm.z + Math.max(0.25, rm.d - 0.25)] : [rm.x + 0.35 + (i % 3) * 0.45, rm.z + 0.35])
+        : [center.x, center.z],
+      y: Math.max(1.8, H - 0.35),
+      rot: isOuter ? 0 : 45,
+      locked: false,
     });
+  });
+  const planCameras = mergedCameras;
 
   const camBodyMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.35, metalness: 0.25 });
   const camLensMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.8 });
@@ -175,6 +198,168 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     ...interactiveFurnMeshes,
     ...house.floors,
   ];
+
+  /* ---------- 3D Selection Highlight Overlay ---------- */
+
+  const selectionOverlay = new THREE.Group();
+  selectionOverlay.renderOrder = 900;
+  scene.add(selectionOverlay);
+
+  const hlFillMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  const hlEdgeMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.96 });
+  const hlXrayEdgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35, depthTest: false });
+  const hlWallFillMat = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.26,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  const hlWallEdgeMat = new THREE.LineBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.98 });
+  const hlRingGeoBox = new THREE.Box3();
+  const hlRingSize = new THREE.Vector3();
+  const hlRingCenter = new THREE.Vector3();
+  let currentSelection = { primary: null, extras: [] };
+
+  function clearSelectionOverlay() {
+    while (selectionOverlay.children.length) {
+      const child = selectionOverlay.children[selectionOverlay.children.length - 1];
+      selectionOverlay.remove(child);
+      child.geometry?.dispose?.();
+    }
+  }
+
+  function addBoxHighlight(cx, cy, cz, sx, sy, sz, { warm = false, floorRing = false } = {}) {
+    const px = Math.max(0.14, sx + 0.05);
+    const py = Math.max(0.08, sy + 0.05);
+    const pz = Math.max(0.14, sz + 0.05);
+    const geo = new THREE.BoxGeometry(px, py, pz);
+    const mesh = new THREE.Mesh(geo, warm ? hlWallFillMat : hlFillMat);
+    mesh.position.set(cx, cy, cz);
+    mesh.renderOrder = 900;
+
+    const edgesGeo = new THREE.EdgesGeometry(geo);
+    const edges = new THREE.LineSegments(edgesGeo, warm ? hlWallEdgeMat : hlEdgeMat);
+    edges.position.set(cx, cy, cz);
+    edges.renderOrder = 901;
+
+    const xrayEdges = new THREE.LineSegments(edgesGeo.clone(), hlXrayEdgeMat);
+    xrayEdges.position.set(cx, cy, cz);
+    xrayEdges.renderOrder = 902;
+
+    selectionOverlay.add(mesh, edges, xrayEdges);
+
+    if (floorRing) {
+      const ringGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(px + 0.14, 0.02, pz + 0.14));
+      const ring = new THREE.LineSegments(ringGeo, warm ? hlWallEdgeMat : hlEdgeMat);
+      ring.position.set(cx, 0.015, cz);
+      ring.renderOrder = 903;
+      selectionOverlay.add(ring);
+    }
+  }
+
+  function addHighlightForTarget(t) {
+    if (!t) return;
+    if (t.kind === 'furniture') {
+      const grp = furnitureByIndex.get(t.index);
+      if (!grp) return;
+      grp.updateWorldMatrix(true, true);
+      hlRingGeoBox.setFromObject(grp);
+      if (hlRingGeoBox.isEmpty()) return;
+      hlRingGeoBox.getSize(hlRingSize);
+      hlRingGeoBox.getCenter(hlRingCenter);
+      addBoxHighlight(hlRingCenter.x, hlRingCenter.y, hlRingCenter.z, hlRingSize.x, hlRingSize.y, hlRingSize.z, { floorRing: true });
+    } else if (t.kind === 'light') {
+      const unit = lights.get(t.id);
+      if (!unit) return;
+      unit.group.updateWorldMatrix(true, true);
+      hlRingGeoBox.setFromObject(unit.group);
+      hlRingGeoBox.getSize(hlRingSize);
+      hlRingGeoBox.getCenter(hlRingCenter);
+      addBoxHighlight(
+        hlRingCenter.x,
+        hlRingCenter.y,
+        hlRingCenter.z,
+        Math.max(0.36, hlRingSize.x),
+        Math.max(0.32, hlRingSize.y),
+        Math.max(0.36, hlRingSize.z),
+        { floorRing: true }
+      );
+    } else if (t.kind === 'ac') {
+      const unit = acs.get(t.id);
+      if (!unit) return;
+      unit.group.updateWorldMatrix(true, true);
+      hlRingGeoBox.setFromObject(unit.group);
+      hlRingGeoBox.getSize(hlRingSize);
+      hlRingGeoBox.getCenter(hlRingCenter);
+      addBoxHighlight(hlRingCenter.x, hlRingCenter.y, hlRingCenter.z, Math.max(0.4, hlRingSize.x), Math.max(0.3, hlRingSize.y), Math.max(0.4, hlRingSize.z));
+    } else if (t.kind === 'camera') {
+      const pin = cameraPins.get(t.cameraId || t.id);
+      if (!pin) return;
+      pin.group.updateWorldMatrix(true, true);
+      const p = pin.group.position;
+      addBoxHighlight(p.x, p.y, p.z, 0.34, 0.28, 0.34, { floorRing: true });
+    } else if (t.kind === 'opening') {
+      const entry = house.openingEntries?.get(t.index);
+      if (entry) {
+        const len = Math.max(0.3, entry.b - entry.a);
+        const mid = (entry.a + entry.b) / 2;
+        const standing = entry.fullGroup ? entry.fullGroup.visible : true;
+        const y0 = standing ? entry.y0 : 0;
+        const y1 = standing ? entry.y1 : 0.16;
+        const cx = entry.axis === 'x' ? mid : entry.c;
+        const cz = entry.axis === 'x' ? entry.c : mid;
+        const sx = entry.axis === 'x' ? len : Math.max(0.24, entry.t + 0.08);
+        const sz = entry.axis === 'x' ? Math.max(0.24, entry.t + 0.08) : len;
+        addBoxHighlight(cx, (y0 + y1) / 2, cz, sx, Math.max(0.14, y1 - y0), sz, { warm: true, floorRing: true });
+      } else {
+        const o = config.openings?.[t.index];
+        if (!o) return;
+        const cx = (o.from[0] + o.to[0]) / 2;
+        const cz = (o.from[1] + o.to[1]) / 2;
+        const alongX = Math.abs(o.to[0] - o.from[0]) >= Math.abs(o.to[1] - o.from[1]);
+        const len = Math.max(0.3, Math.hypot(o.to[0] - o.from[0], o.to[1] - o.from[1]));
+        addBoxHighlight(cx, 1.0, cz, alongX ? len : 0.26, 2.0, alongX ? 0.26 : len, { warm: true, floorRing: true });
+      }
+    } else if (t.kind === 'wall') {
+      const seg = house.wallSegmentMap?.get(t.wallIndex);
+      if (!seg) return;
+      const len = Math.max(0.2, seg.b - seg.a);
+      const mid = (seg.a + seg.b) / 2;
+      const h = seg.curbGroup?.visible ? 0.16 : seg.y1;
+      const cx = seg.axis === 'x' ? mid : seg.c;
+      const cz = seg.axis === 'x' ? seg.c : mid;
+      const sx = seg.axis === 'x' ? len : seg.t + 0.05;
+      const sz = seg.axis === 'x' ? seg.t + 0.05 : len;
+      addBoxHighlight(cx, h / 2, cz, sx, h, sz, { warm: true });
+    } else if (t.kind === 'room') {
+      const r = config.rooms.find((x) => x.id === t.id);
+      if (!r) return;
+      const fillGeo = new THREE.BoxGeometry(r.w, 0.016, r.d);
+      const fillMesh = new THREE.Mesh(fillGeo, hlFillMat);
+      fillMesh.position.set(r.x + r.w / 2, 0.012, r.z + r.d / 2);
+      fillMesh.renderOrder = 900;
+      const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(r.w, 0.04, r.d));
+      const edgeMesh = new THREE.LineSegments(edgeGeo, hlEdgeMat);
+      edgeMesh.position.set(r.x + r.w / 2, 0.025, r.z + r.d / 2);
+      edgeMesh.renderOrder = 901;
+      selectionOverlay.add(fillMesh, edgeMesh);
+    }
+  }
+
+  function rebuildSelectionOverlay() {
+    clearSelectionOverlay();
+    if (currentSelection.primary) addHighlightForTarget(currentSelection.primary);
+    for (const extra of currentSelection.extras) addHighlightForTarget(extra);
+  }
 
   /* ---------- 3D Room Temperature & Wattage Heatmap Overlay ---------- */
 
@@ -529,6 +714,9 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     liveCamDir.set(Math.sin(rad(rig.az)), 0, Math.cos(rad(rig.az)));
     if (house.updateCutaway?.(liveCamDir, cutawayMode)) {
       shadowFrames = Math.max(shadowFrames, 2);
+      if (currentSelection.primary?.kind === 'wall' || currentSelection.primary?.kind === 'opening') {
+        rebuildSelectionOverlay();
+      }
     }
     return delta > 0.002 || autoOrbit;
   }
@@ -594,7 +782,9 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
 
   function pick(ev) {
     setRay(ev);
-    const targets = isEditable ? [...baseHitTargets, ...furnitureMeshes] : baseHitTargets;
+    const targets = (isEditable || isSelectable)
+      ? [...baseHitTargets, ...furnitureMeshes, ...(house.openingHits || []), ...(house.wallHits || [])]
+      : baseHitTargets;
     const hits = raycaster.intersectObjects(targets, false).filter((h) => {
       // Invisible raycast hitboxes (e.g. door/light click volumes) have object.visible === false on themselves,
       // while their parent groups control cutaway visibility. Check ancestor visibility for parents.
@@ -779,6 +969,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
           dragItem.obj.position.z = rz;
           dragItem.lastPos = [rx, rz];
           shadowFrames = Math.max(shadowFrames, 2);
+          rebuildSelectionOverlay();
           onMove?.(dragItem.target, [rx, rz], false);
           wake(2);
         }
@@ -832,12 +1023,17 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     const t = pick(ev);
     if (!t) { onPick(null); return; }
     if (t.kind === 'door') {
+      if (isSelectable || isEditable) {
+        onPick({ kind: 'opening', index: t.openIdx, doorIndex: t.index });
+        wake(2);
+        return;
+      }
       house.doors?.[t.index]?.toggle();
       shadowFrames = Math.max(shadowFrames, 3);
       wake(18);
       return;
     }
-    if (!isEditable && t.kind === 'furniture' && t.interactiveProp) {
+    if (!isEditable && !isSelectable && t.kind === 'furniture' && t.interactiveProp) {
       const toggled = furnitureGroup.userData.toggleProp?.(t.index);
       if (toggled) {
         shadowFrames = Math.max(shadowFrames, 3);
@@ -970,11 +1166,28 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
 
     setEditable(on) { isEditable = Boolean(on); wake(2); },
     get editable() { return isEditable; },
+    setSelection(primary, extras = []) {
+      currentSelection = {
+        primary: primary || null,
+        extras: Array.isArray(extras) ? extras.filter(Boolean) : [],
+      };
+      rebuildSelectionOverlay();
+      wake(3);
+    },
+    toggleDoorByOpening(openIdx) {
+      const door = (house.doors || []).find((d) => d.openIdx === openIdx);
+      if (!door) return false;
+      door.toggle();
+      shadowFrames = Math.max(shadowFrames, 3);
+      wake(18);
+      return true;
+    },
     getCutawayMode() { return cutawayMode; },
     setCutawayMode(mode) {
       cutawayMode = ['auto', 'low', 'full'].includes(mode) ? mode : 'auto';
       try { localStorage.setItem('house-control:cutaway', cutawayMode); } catch { /* ignore */ }
       house.updateCutaway?.(liveCamDir, cutawayMode);
+      rebuildSelectionOverlay();
       shadowFrames = Math.max(shadowFrames, 2);
       wake(3);
     },
@@ -1104,6 +1317,12 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     },
 
     dispose() {
+      clearSelectionOverlay();
+      hlFillMat.dispose();
+      hlEdgeMat.dispose();
+      hlXrayEdgeMat.dispose();
+      hlWallFillMat.dispose();
+      hlWallEdgeMat.dispose();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       unsubscribe();

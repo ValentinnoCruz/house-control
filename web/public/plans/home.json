@@ -321,7 +321,7 @@
         9.15
       ],
       "head": 2.05,
-      "locked": false
+      "locked": true
     },
     {
       "type": "door",
@@ -334,7 +334,7 @@
         9.15
       ],
       "head": 2.05,
-      "locked": false
+      "locked": true
     },
     {
       "type": "door",
@@ -373,7 +373,7 @@
         13.65
       ],
       "head": 2.1,
-      "locked": false
+      "locked": true
     },
     {
       "type": "window",
@@ -680,7 +680,7 @@
       "rot": -90,
       "width": 1.7,
       "color": "#7f8fb5",
-      "locked": false
+      "locked": true
     },
     {
       "type": "nightstand",
@@ -689,7 +689,7 @@
         10.2
       ],
       "rot": -90,
-      "locked": false
+      "locked": true
     },
     {
       "type": "nightstand",
@@ -698,7 +698,7 @@
         12.6
       ],
       "rot": -90,
-      "locked": false
+      "locked": true
     },
     {
       "type": "rug",
@@ -711,7 +711,7 @@
         2.6
       ],
       "color": "#6a5a52",
-      "locked": false
+      "locked": true
     },
     {
       "type": "nightstand",
@@ -767,12 +767,13 @@
     {
       "type": "vanity",
       "pos": [
-        8.025,
-        6.575
+        8.05,
+        6.4
       ],
       "rot": 90,
-      "width": 1.8,
-      "locked": false
+      "width": 2.15,
+      "locked": false,
+      "depth": 0.55
     },
     {
       "type": "pantry",
@@ -790,7 +791,7 @@
         12.1
       ],
       "rot": 90,
-      "locked": false
+      "locked": true
     }
   ],
   "lights": [
@@ -937,7 +938,8 @@
         "service": "govee",
         "id": "11:94:C5:09:26:1A:37:3F"
       },
-      "locked": true
+      "locked": true,
+      "disabled": true
     },
     {
       "id": "office.light1",
@@ -1192,5 +1194,45 @@
       }
     }
   ],
-  "cameras": []
+  "cameras": [
+    {
+      "id": "desk_w150",
+      "cameraId": "desk_w150",
+      "name": "Desk Window Cam",
+      "room": "office",
+      "pos": [
+        2.9,
+        5.55
+      ],
+      "y": 2.4499999999999997,
+      "rot": 45,
+      "locked": false
+    },
+    {
+      "id": "home",
+      "cameraId": "home",
+      "name": "Home",
+      "room": "living",
+      "pos": [
+        0.25,
+        3.85
+      ],
+      "y": 2.4499999999999997,
+      "rot": 45,
+      "locked": false
+    },
+    {
+      "id": "w150_148",
+      "cameraId": "w150_148",
+      "name": "Home Out",
+      "room": "garage",
+      "pos": [
+        0.58,
+        6.55
+      ],
+      "y": 2.4499999999999997,
+      "rot": 0,
+      "locked": false
+    }
+  ]
 }

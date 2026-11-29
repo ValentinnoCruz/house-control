@@ -630,11 +630,92 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   }
   renderScenesBar();
 
-  /* ---------- rooms ---------- */
+  /* ---------- rooms & room-aware cameras ---------- */
+
+  let liveCameras = window.__HOUSE_BOOT__?.cameras?.cameras || [];
+
+  function resolveCameraRoomId(cam) {
+    const pinned = (config.cameras || []).find((c) => c.cameraId === cam.id || c.id === cam.id);
+    if (pinned && config.rooms.some((r) => r.id === pinned.room)) return pinned.room;
+    const raw = String(cam.room || '').trim().toLowerCase();
+    const roomsList = config.rooms || [];
+    if (!roomsList.length) return '';
+    if (!raw) return roomsList[0].id;
+    const exact = roomsList.find((r) => (r.id || '').toLowerCase() === raw || (r.name || '').toLowerCase() === raw);
+    if (exact) return exact.id;
+    if (/^(in|inside|indoor|home|main|couch|tv)$/i.test(raw)) {
+      return (roomsList.find((r) => /living|lounge|family/i.test(`${r.id} ${r.name}`)) || roomsList[0]).id;
+    }
+    if (/^(out|outside|outdoor|front|porch|driveway|yard|door|exterior)$/i.test(raw)) {
+      return (roomsList.find((r) => /entry|porch|front|garage/i.test(`${r.id} ${r.name}`)) || roomsList[0]).id;
+    }
+    if (raw.length >= 3) {
+      const sub = roomsList.find((r) => `${r.id} ${r.name}`.toLowerCase().includes(raw));
+      if (sub) return sub.id;
+    }
+    return roomsList[0].id;
+  }
+
+  function buildCameraRoomCard(cam) {
+    const rmId = resolveCameraRoomId(cam);
+    const rmLabel = roomName.get(rmId) || cam.room || 'Home';
+    const st = cam.status || {};
+    const isPrivacy = Boolean(cam.privacyMode);
+    const isOnline = Boolean(st.online);
+    const badgeCls = isPrivacy ? '.privacy' : isOnline ? '.live' : '.off';
+    const badgeText = isPrivacy ? 'Privacy' : isOnline ? 'LIVE' : 'Offline';
+    const subText = isPrivacy
+      ? 'Privacy mode ON'
+      : isOnline
+        ? `${rmLabel} · ${st.fps ? `${Math.round(st.fps)} fps` : 'Online'}${st.recording ? ' · REC' : ''}`
+        : `${rmLabel} · Offline`;
+
+    const openLive = () => {
+      haptic('light');
+      openCameraPip({ cameraId: cam.id, name: cam.name });
+    };
+
+    const thumbMedia = cam.posterUrl && !isPrivacy
+      ? h('img', {
+        src: cam.posterUrl,
+        alt: cam.name,
+        loading: 'lazy',
+        onerror: (ev) => { ev.currentTarget.style.display = 'none'; },
+      })
+      : h('div.cam-room-fallback', icon(isPrivacy ? 'eyeOff' : 'video', 18));
+
+    return h('div.cam-room-card',
+      h('button.cam-room-thumb', {
+        type: 'button',
+        title: `Preview live ${cam.name}`,
+        onclick: openLive,
+      }, thumbMedia, h(`span.cam-room-badge${badgeCls}`, badgeText)),
+      h('div.cam-room-meta',
+        h('div.cam-room-name', cam.name || cam.id),
+        h('div.cam-room-sub', subText)),
+      h('div.cam-room-actions',
+        h('button.pill.tiny.primary-pill', {
+          type: 'button',
+          title: 'Open floating live camera popup over 3D floor plan',
+          onclick: openLive,
+        }, icon('video', 12), 'Live'),
+        h('button.pill.tiny', {
+          type: 'button',
+          title: 'Open full Cameras view & timeline for this camera',
+          onclick: () => {
+            haptic('light');
+            location.href = `${location.pathname}?mode=cameras&cam=${encodeURIComponent(cam.id)}`;
+          },
+        }, 'Full')));
+  }
 
   const roomButtons = new Map();
   const roomsWithLights = config.rooms.filter((r) => config.lights.some((l) => l.room === r.id));
-  for (const r of [{ id: 'all', name: 'All' }, ...roomsWithLights]) {
+  const roomsWithDevices = config.rooms.filter((r) =>
+    config.lights.some((l) => l.room === r.id)
+    || liveCameras.some((c) => resolveCameraRoomId(c) === r.id)
+  );
+  for (const r of [{ id: 'all', name: 'All' }, ...roomsWithDevices]) {
     const count = h('span.count.zero', '0');
     const b = h('button.room', { onclick: () => { haptic('tick'); selectRoom(r.id); } }, r.name, count);
     roomButtons.set(r.id, { b, count });
@@ -898,6 +979,12 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       }
     }
 
+    // Room-aware Camera cards when viewing a specific room
+    if (ui.room !== 'all') {
+      const roomCams = liveCameras.filter((c) => resolveCameraRoomId(c) === ui.room);
+      for (const cam of roomCams) nodes.push(buildCameraRoomCard(cam));
+    }
+
     // Touch-first Quick Favorites bar at the top when viewing Whole Home
     if (ui.room === 'all' && favorites.size > 0) {
       const favList = [...favorites].map((id) => favTiles.get(id)).filter(Boolean);
@@ -917,6 +1004,44 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         if (!isFavClosed) {
           favList.forEach((ft) => { ft.update(); add(ft); });
         }
+      }
+    }
+
+    // Security Cameras quick strip in Whole Home view + 1-tap 3D Pin sync if needed
+    if (ui.room === 'all' && liveCameras.length > 0) {
+      const isCamsClosed = collapsedRooms.has('__cameras__');
+      const pinnedIds = new Set((config.cameras || []).flatMap((c) => [c.cameraId, c.id].filter(Boolean)));
+      const unpinnedCount = liveCameras.filter((c) => !pinnedIds.has(c.id)).length;
+      nodes.push(h('div.cam-group-bar',
+        h('button.group-label.collapsible', {
+          onclick: () => {
+            if (collapsedRooms.has('__cameras__')) collapsedRooms.delete('__cameras__');
+            else collapsedRooms.add('__cameras__');
+            layoutTiles();
+          },
+        },
+          icon(isCamsClosed ? 'next' : 'down', 12, 2.4),
+          icon('video', 13, 2.2),
+          h('span', 'Security Cameras'),
+          h('small.group-count', `${liveCameras.length}`)),
+        unpinnedCount > 0
+          ? h('button.pill.tiny.primary-pill', {
+            type: 'button',
+            title: `Pin ${unpinnedCount} camera(s) into custom floor plan`,
+            onclick: async (ev) => {
+              ev.stopPropagation();
+              try {
+                const res = await call('cameras.syncPins');
+                toast(`Pinned ${res.added || 0} camera(s) into 3D floor plan (${res.total} total)`);
+                if (res.added > 0) setTimeout(() => location.reload(), 900);
+              } catch (e) {
+                toast(`Pin sync failed: ${e.message}`);
+              }
+            },
+          }, icon('sparkles', 11), `Pin ${unpinnedCount} to 3D`)
+          : null));
+      if (!isCamsClosed) {
+        for (const cam of liveCameras) nodes.push(buildCameraRoomCard(cam));
       }
     }
 
@@ -1709,39 +1834,148 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     };
   }
 
-  /* ---------- Activity Log & One-Tap Webhook URLs Sheet ---------- */
+  /* ---------- Activity Log, iPhone Push Alerts & Tailscale iOS Shortcuts Sheet ---------- */
 
   function activitySheet() {
-    const sub = h('div.sheet-sub', 'Live event timeline, hardware health & Stream Deck / iOS Shortcuts URLs');
-    const body = h('div.sheet-body-scroll', h('div.sheet-note', 'Loading activity…'));
+    const sub = h('div.sheet-sub', 'iPhone push notifications, Tailscale iOS Shortcuts pack & live activity log');
+    const body = h('div.sheet-body-scroll', h('div.sheet-note', 'Loading activity & push settings…'));
     const lanIp = window.__HOUSE_BOOT__?.lan?.ip || location.hostname;
-    const baseApi = `http://${lanIp}:5200`;
+    const tailscaleIp = window.__HOUSE_BOOT__?.lan?.tailscaleIp || '';
+    const lanBase = `http://${lanIp}:5200`;
+    const tailscaleBase = tailscaleIp ? `http://${tailscaleIp}:5200` : '';
+    let baseChoice = tailscaleBase ? 'tailscale' : 'lan';
 
     async function loadActivity() {
       try {
-        const res = await call('system.activity');
+        const [res, pushCfg] = await Promise.all([
+          call('system.activity'),
+          call('push.info').catch(() => ({})),
+        ]);
         const log = res?.log || [];
         const hw = res?.hardware || {};
+        const baseApi = (baseChoice === 'tailscale' && tailscaleBase) ? tailscaleBase : lanBase;
 
         const quickHooks = [
-          { label: 'All Lights ON', url: `${baseApi}/api/quick/all/on` },
+          { label: 'All Lights Toggle', url: `${baseApi}/api/quick/all/toggle` },
           { label: 'All Lights OFF', url: `${baseApi}/api/quick/all/off` },
+          { label: 'Preset: Movie Glow', url: `${baseApi}/api/quick/preset/movie` },
+          { label: 'Preset: Cozy 2400K', url: `${baseApi}/api/quick/preset/cozy` },
+          { label: 'Preset: Bright 100%', url: `${baseApi}/api/quick/preset/bright` },
+          { label: 'Arm Cameras', url: `${baseApi}/api/quick/cameras/arm` },
+          { label: 'Disarm Cameras', url: `${baseApi}/api/quick/cameras/disarm` },
           ...config.scenes.slice(0, 5).map((s) => ({
             label: `Scene: ${s.name}`,
             url: `${baseApi}/api/quick/scene/${encodeURIComponent(s.id)}`,
           })),
-          ...roomsWithLights.slice(0, 4).map((r) => ({
+          ...roomsWithLights.slice(0, 5).map((r) => ({
             label: `Toggle ${r.name}`,
             url: `${baseApi}/api/quick/room/${encodeURIComponent(r.id)}/toggle`,
           })),
         ];
 
+        const ntfyUrlIn = h('input.sheet-input', { type: 'url', placeholder: 'https://ntfy.sh', value: pushCfg.ntfyUrl || 'https://ntfy.sh' });
+        const ntfyTopicIn = h('input.sheet-input', { type: 'text', placeholder: 'e.g. house-valentinno-7f2a (subscribe in ntfy iOS app)', value: pushCfg.ntfyTopic || '' });
+        const pushoverUserIn = h('input.sheet-input', { type: 'text', placeholder: 'Pushover User Key (optional)', value: pushCfg.pushoverUser || '' });
+        const pushoverTokIn = h('input.sheet-input', {
+          type: 'password',
+          placeholder: pushCfg.hasPushoverToken ? 'Saved (enter new token to replace)' : 'Pushover App Token (optional)',
+          value: '',
+        });
+        const webhookUrlIn = h('input.sheet-input', { type: 'url', placeholder: 'Discord / Webhook URL (optional)', value: pushCfg.webhookUrl || '' });
+        const pushStatusEl = h('div.sheet-hint', pushCfg.ntfyTopic || pushCfg.hasPushoverToken || pushCfg.webhookUrl
+          ? `Deep-link on tap: ${pushCfg.clickUrl || `${baseApi}/cameras`}`
+          : 'Pick ntfy (free iOS app) or Pushover to get iPhone lock-screen snapshots on motion.');
+
+        const shortcutRecipe = [
+          'iPhone 16 Apple Shortcuts / Action Button / Siri Setup (via Tailscale)',
+          `1. Open Apple Shortcuts -> "+" -> Add Action -> "Get Contents of URL"`,
+          `2. Paste URL (for example Toggle All Lights: ${baseApi}/api/quick/all/toggle)`,
+          `3. Tap Show More -> Method: GET`,
+          `4. Add to Home Screen, Lock Screen Widget, or Settings -> Action Button -> Shortcut`,
+          '',
+          ...quickHooks.map((hk) => `- ${hk.label}: ${hk.url}`),
+        ].join('\n');
+
         body.replaceChildren(
           h('div.energy-kpi-row',
             h('div.energy-kpi', h('small', 'Govee Bulbs'), h('b', `${hw.goveeCount ?? 0}`)),
-            h('div.energy-kpi', h('small', 'Hue Lights'), h('b', `${hw.hueCount ?? 0}`)),
+            h('div.energy-kpi', h('small', 'Cameras'), h('b', `${liveCameras.length}`)),
             h('div.energy-kpi', h('small', 'Live Clients'), h('b', `${hw.wsClients ?? 1}`))),
-          h('div.field-label', h('span', 'One-Tap Webhook URLs (Stream Deck / iOS Shortcuts / Hotkeys)')),
+
+          h('div.field-label',
+            h('span', 'iPhone Lock Screen Push Notifications (ntfy / Pushover)'),
+            h('button.pill.tiny', {
+              type: 'button',
+              onclick: () => {
+                const rand = Math.random().toString(36).slice(2, 8);
+                ntfyTopicIn.value = `house-cam-${rand}`;
+                toast(`Generated topic "${ntfyTopicIn.value}" — subscribe to it in ntfy on iPhone & click Save`);
+              },
+            }, 'Generate Topic')),
+          h('div.push-setup-card',
+            h('div.sched-form-row', ntfyUrlIn, ntfyTopicIn),
+            h('div.sched-form-row', pushoverUserIn, pushoverTokIn),
+            webhookUrlIn,
+            pushStatusEl,
+            h('div.push-setup-actions',
+              h('button.pill.tiny.primary-pill', {
+                type: 'button',
+                onclick: async () => {
+                  try {
+                    const patch = {
+                      ntfyUrl: ntfyUrlIn.value.trim() || 'https://ntfy.sh',
+                      ntfyTopic: ntfyTopicIn.value.trim(),
+                      pushoverUser: pushoverUserIn.value.trim(),
+                      webhookUrl: webhookUrlIn.value.trim(),
+                    };
+                    if (pushoverTokIn.value.trim()) patch.pushoverToken = pushoverTokIn.value.trim();
+                    const saved = await call('push.save', { patch });
+                    pushoverTokIn.value = '';
+                    if (saved.hasPushoverToken) pushoverTokIn.placeholder = 'Saved (enter new token to replace)';
+                    pushStatusEl.textContent = `Saved! Notification tap opens: ${saved.clickUrl || `${baseApi}/cameras`}`;
+                    toast('Saved iPhone push notification settings');
+                  } catch (e) {
+                    toast(`Push save error: ${e.message}`);
+                  }
+                },
+              }, icon('check', 12), 'Save Push Settings'),
+              h('button.pill.tiny', {
+                type: 'button',
+                onclick: async () => {
+                  pushStatusEl.textContent = 'Sending test alert…';
+                  try {
+                    const r = await call('push.test');
+                    if (r.sent?.length) {
+                      pushStatusEl.textContent = `Sent via ${r.sent.join(', ')}${r.hasPoster ? ' (with camera snapshot)' : ''}${r.errors?.length ? ` · Warnings: ${r.errors.join('; ')}` : ''}`;
+                      toast(`Test push sent via ${r.sent.join(', ')}`);
+                    } else {
+                      pushStatusEl.textContent = r.errors?.length ? `Failed: ${r.errors.join('; ')}` : 'Enter an ntfy topic, Pushover keys, or Webhook URL and click Save first.';
+                      toast('No push destination configured yet');
+                    }
+                  } catch (e) {
+                    pushStatusEl.textContent = `Error: ${e.message}`;
+                  }
+                },
+              }, icon('bell', 12), 'Send Test Push'))),
+
+          h('div.field-label',
+            h('span', 'iPhone Shortcuts / Action Button Pack'),
+            h('div.push-setup-actions',
+              tailscaleBase ? h(`button.pill.tiny${baseChoice === 'tailscale' ? '.active' : ''}`, {
+                type: 'button',
+                onclick: () => { baseChoice = 'tailscale'; loadActivity(); },
+              }, 'Tailscale') : null,
+              h(`button.pill.tiny${baseChoice === 'lan' ? '.active' : ''}`, {
+                type: 'button',
+                onclick: () => { baseChoice = 'lan'; loadActivity(); },
+              }, 'Wi-Fi LAN'),
+              h('button.pill.tiny', {
+                type: 'button',
+                onclick: () => {
+                  navigator.clipboard?.writeText(shortcutRecipe).catch(() => {});
+                  toast('Copied iPhone Action Button & Siri Shortcuts recipe');
+                },
+              }, icon('copy', 12), 'Copy iOS Guide'))),
           ...quickHooks.map((hk) => h('div.sched-row',
             h('div.sched-main', h('b', hk.label), h('span.webhook-url', hk.url)),
             h('div.sched-actions',
@@ -1758,6 +1992,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
                   setTimeout(loadActivity, 250);
                 },
               }, icon('play', 11), 'Test')))),
+
           h('div.field-label',
             h('span', `Recent Activity Log (${log.length})`),
             h('button.pill.tiny', { onclick: loadActivity }, 'Refresh')),
@@ -1776,7 +2011,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
     loadActivity();
     return {
-      nodes: [sheetHead('Activity Log & Quick Webhooks', sub), body],
+      nodes: [sheetHead('Push Alerts, iOS Shortcuts & Activity', sub), body],
       update() {},
     };
   }
@@ -1784,8 +2019,10 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   /* ---------- Surface 7 Living Room Hub & Kiosk Settings Sheet ---------- */
 
   function surfaceHubSheet() {
-    const sub = h('div.sheet-sub', 'Fullscreen Kiosk, Wake Lock, Standby Clock Screensaver, Eco FPS & PIN Lock');
+    const sub = h('div.sheet-sub', 'Fullscreen Kiosk, Watchdog Health, Standby Clock, Eco FPS & PIN Lock');
     const body = h('div.sheet-body-scroll');
+    let sysHealth = null;
+    call('system.health').then((res) => { sysHealth = res; renderHub(); }).catch(() => {});
 
     function renderHub() {
       const isFs = wakeKiosk.isFullscreen;
@@ -1969,6 +2206,32 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
             h(`button.pill.tiny${guestPinLock.locked ? '.active' : ''}`, {
               onclick: () => guestPinLock.toggleLock(),
             }, icon(guestPinLock.locked ? 'lock' : 'unlock', 12), guestPinLock.locked ? 'Unlock' : 'Lock Now'))),
+
+        h('div.field-label', h('span', 'Server Health & Always-On Auto-Restart Watchdog')),
+        h('div.sched-row',
+          h('div.sched-main',
+            h('b', sysHealth
+              ? `Uptime ${Math.floor(sysHealth.uptimeSec / 60)}m · ${sysHealth.memoryMB} MB RAM · ${sysHealth.camerasOnline}/${sysHealth.camerasTotal} Cams Online`
+              : 'Checking backend health…'),
+            h('span', sysHealth
+              ? `go2rtc: ${sysHealth.go2rtcReady ? 'Ready' : 'Stopped'} · AI: ${sysHealth.aiReady ? 'YOLOv8 Ready' : 'Off'} · Watchdog: ${sysHealth.watchdog?.installed ? 'Active on Logon' : 'Not Installed'}`
+              : 'Self-healing watchdog restarts backend on crash or reboot')),
+          h('div.sched-actions',
+            sysHealth?.platform !== 'linux' && !sysHealth?.watchdog?.installed
+              ? h('button.pill.tiny.primary-pill', {
+                type: 'button',
+                onclick: async () => {
+                  try {
+                    const wd = await call('system.installWatchdog');
+                    if (sysHealth) sysHealth.watchdog = wd;
+                    toast('Enabled Always-On Windows Logon Watchdog (HouseControlWatchdog)', 'Surface Hub');
+                    renderHub();
+                  } catch (e) {
+                    toast(`Watchdog install failed: ${e.message}`);
+                  }
+                },
+              }, icon('shield', 12), 'Enable Watchdog')
+              : h('span.pill.tiny.active', sysHealth?.watchdog?.installed ? 'Watchdog ON' : 'Checking'))),
 
         h('div.field-label', h('span', 'Windows Desktop / Surface Kiosk Appliance Shortcut')),
         h('button.pill.primary-pill', {
@@ -2615,6 +2878,12 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     toggleLight,
     openCameraPip,
     get room() { return ui.room; },
+    setCamerasList(payload) {
+      if (Array.isArray(payload?.cameras)) {
+        liveCameras = payload.cameras;
+        layoutTiles();
+      }
+    },
     setNotch(x) { card.style.setProperty('--notch-x', `${x}px`); },
     setAgentLive(live) { aiBadge.hidden = !live; },
     toast,

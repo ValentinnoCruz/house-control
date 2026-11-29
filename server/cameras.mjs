@@ -276,6 +276,8 @@ export class CameraService {
         segmentSec: Number(saved?.settings?.segmentSec) || 60,
         ntfyUrl: String(saved?.settings?.ntfyUrl || 'https://ntfy.sh'),
         ntfyTopic: String(saved?.settings?.ntfyTopic || ''),
+        pushoverUser: String(saved?.settings?.pushoverUser || ''),
+        pushoverToken: String(saved?.settings?.pushoverToken || ''),
         webhookUrl: String(saved?.settings?.webhookUrl || ''),
         flashLightsOnAlarm: Boolean(saved?.settings?.flashLightsOnAlarm),
         offlineAlerts: saved?.settings?.offlineAlerts !== false,
@@ -452,6 +454,8 @@ export class CameraService {
       effectivelyArmed: this.state.armed && schedActive,
       settings: {
         ...this.state.settings,
+        pushoverToken: '',
+        hasPushoverToken: Boolean(this.state.settings.pushoverToken),
         hasManagePin: Boolean(this.state.settings.managePin),
       },
       timezones: TIMEZONE_PRESETS,
@@ -916,49 +920,127 @@ export class CameraService {
     return evt;
   }
 
+  buildAlertClickUrl(cameraId = '') {
+    const rem = this.getRemoteAccessInfo();
+    const lan = this.getLanIp ? this.getLanIp() : 'localhost';
+    const base = (this.state.settings.publicBaseUrl || (rem.tailscaleIp ? `http://${rem.tailscaleIp}:${this.port}` : `http://${lan}:${this.port}`)).replace(/\/+$/, '');
+    const camQ = cameraId ? `?cam=${encodeURIComponent(cameraId)}` : '';
+    return `${base}/cameras${camQ}`;
+  }
+
   async sendExternalPush(evt, snapshotAbsPath) {
-    const { ntfyUrl, ntfyTopic, webhookUrl } = this.state.settings;
+    const { ntfyUrl, ntfyTopic, pushoverUser, pushoverToken, webhookUrl } = this.state.settings;
+    const clickUrl = this.buildAlertClickUrl(evt.cameraId);
+    const titles = {
+      person: 'Person Detected',
+      vehicle: 'Vehicle Detected',
+      pet: 'Pet Detected',
+      siren: 'Siren Alarm',
+      offline: 'Camera Offline',
+      motion: 'Motion Detected',
+    };
+    const title = `${evt.cameraName} — ${titles[evt.kind] || 'Alert'}`;
+    const sent = [];
+    const errors = [];
+
     if (ntfyTopic) {
-      const base = (ntfyUrl || 'https://ntfy.sh').replace(/\/+$/, '');
-      const target = `${base}/${encodeURIComponent(ntfyTopic.trim())}`;
-      const titles = {
-        person: 'Person Detected',
-        vehicle: 'Vehicle Detected',
-        pet: 'Pet Detected',
-        siren: 'Siren Alarm',
-        offline: 'Camera Offline',
-        motion: 'Motion Detected',
-      };
-      const headers = {
-        Title: `${evt.cameraName} — ${titles[evt.kind] || 'Alert'}`,
-        Priority: evt.kind === 'siren' || evt.kind === 'person' ? 'urgent' : 'high',
-        Tags: evt.kind === 'person' ? 'walking,camera' : evt.kind === 'vehicle' ? 'car,camera' : evt.kind === 'pet' ? 'dog,camera' : evt.kind === 'siren' ? 'rotating_light' : 'camera',
-      };
-      if (snapshotAbsPath && fs.existsSync(snapshotAbsPath)) {
-        const imgBuf = fs.readFileSync(snapshotAbsPath);
-        headers.Filename = path.basename(snapshotAbsPath);
-        headers['Content-Type'] = 'image/jpeg';
-        headers['Content-Length'] = String(imgBuf.length);
-        await httpRequestRaw(target, { method: 'PUT', headers, body: imgBuf, timeoutMs: 7000 });
-      } else {
-        const body = Buffer.from(`${evt.message} (${evt.date} ${evt.time})`, 'utf8');
-        headers['Content-Type'] = 'text/plain; charset=utf-8';
-        headers['Content-Length'] = String(body.length);
-        await httpRequestRaw(target, { method: 'POST', headers, body, timeoutMs: 5000 });
+      try {
+        const base = (ntfyUrl || 'https://ntfy.sh').replace(/\/+$/, '');
+        const target = `${base}/${encodeURIComponent(ntfyTopic.trim())}`;
+        const headers = {
+          Title: title,
+          Click: clickUrl,
+          Priority: evt.kind === 'siren' || evt.kind === 'person' ? 'urgent' : 'high',
+          Tags: evt.kind === 'person' ? 'walking,camera' : evt.kind === 'vehicle' ? 'car,camera' : evt.kind === 'pet' ? 'dog,camera' : evt.kind === 'siren' ? 'rotating_light' : 'camera',
+        };
+        if (snapshotAbsPath && fs.existsSync(snapshotAbsPath)) {
+          const imgBuf = fs.readFileSync(snapshotAbsPath);
+          headers.Filename = path.basename(snapshotAbsPath);
+          headers['Content-Type'] = 'image/jpeg';
+          headers['Content-Length'] = String(imgBuf.length);
+          const r = await httpRequestRaw(target, { method: 'PUT', headers, body: imgBuf, timeoutMs: 7000 });
+          if (r.status >= 200 && r.status < 300) sent.push('ntfy');
+          else errors.push(`ntfy HTTP ${r.status}`);
+        } else {
+          const body = Buffer.from(`${evt.message} (${evt.date} ${evt.time})`, 'utf8');
+          headers['Content-Type'] = 'text/plain; charset=utf-8';
+          headers['Content-Length'] = String(body.length);
+          const r = await httpRequestRaw(target, { method: 'POST', headers, body, timeoutMs: 5000 });
+          if (r.status >= 200 && r.status < 300) sent.push('ntfy');
+          else errors.push(`ntfy HTTP ${r.status}`);
+        }
+      } catch (e) {
+        errors.push(`ntfy: ${e.message || e}`);
       }
     }
-    if (webhookUrl && /^https?:\/\//i.test(webhookUrl)) {
-      const payload = Buffer.from(JSON.stringify({
-        content: `**${evt.cameraName}** (${evt.kind.toUpperCase()}): ${evt.message} (${evt.date} ${evt.time})`,
-        event: evt,
-      }), 'utf8');
-      await httpRequestRaw(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Content-Length': String(payload.length) },
-        body: payload,
-        timeoutMs: 5000,
-      });
+
+    if (pushoverUser && pushoverToken) {
+      try {
+        const form = new FormData();
+        form.append('token', pushoverToken);
+        form.append('user', pushoverUser);
+        form.append('title', title);
+        form.append('message', `${evt.message} (${evt.date} ${evt.time})`);
+        form.append('url', clickUrl);
+        form.append('url_title', 'Open Live Camera');
+        form.append('priority', (evt.kind === 'siren' || evt.kind === 'person') ? '1' : '0');
+        if (snapshotAbsPath && fs.existsSync(snapshotAbsPath)) {
+          const imgBuf = fs.readFileSync(snapshotAbsPath);
+          form.append('attachment', new Blob([imgBuf], { type: 'image/jpeg' }), path.basename(snapshotAbsPath));
+        }
+        const resp = await fetch('https://api.pushover.net/1/messages.json', {
+          method: 'POST',
+          body: form,
+          signal: AbortSignal.timeout(8000),
+        });
+        if (resp.ok) sent.push('pushover');
+        else errors.push(`pushover HTTP ${resp.status}`);
+      } catch (e) {
+        errors.push(`pushover: ${e.message || e}`);
+      }
     }
+
+    if (webhookUrl && /^https?:\/\//i.test(webhookUrl)) {
+      try {
+        const payload = Buffer.from(JSON.stringify({
+          content: `**${evt.cameraName}** (${evt.kind.toUpperCase()}): ${evt.message} (${evt.date} ${evt.time}) — ${clickUrl}`,
+          event: evt,
+          url: clickUrl,
+        }), 'utf8');
+        const r = await httpRequestRaw(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': String(payload.length) },
+          body: payload,
+          timeoutMs: 5000,
+        });
+        if (r.status >= 200 && r.status < 300) sent.push('webhook');
+        else errors.push(`webhook HTTP ${r.status}`);
+      } catch (e) {
+        errors.push(`webhook: ${e.message || e}`);
+      }
+    }
+    return { sent, errors, clickUrl };
+  }
+
+  async sendTestPush(cameraId = '') {
+    const cam = (cameraId && this.getCamera(cameraId)) || this.state.cameras[0] || null;
+    const posterPath = cam ? path.join(this.dirs.posters, `${cam.id}.jpg`) : '';
+    const hasPoster = Boolean(posterPath && fs.existsSync(posterPath));
+    const evt = {
+      id: `test_${Date.now()}`,
+      cameraId: cam?.id || 'house',
+      cameraName: cam?.name || 'House Control',
+      kind: 'motion',
+      message: 'Test lock-screen alert from House Control (Tailscale ready)',
+      date: formatDateLocal(),
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+    const res = await this.sendExternalPush(evt, hasPoster ? posterPath : '');
+    return {
+      ok: res.sent.length > 0 && res.errors.length === 0,
+      hasPoster,
+      ...res,
+    };
   }
 
   // ---- Recording Engines: 24/7 Continuous + Motion-Only Event Recording ----
@@ -2064,6 +2146,9 @@ export class CameraService {
     if ('segmentSec' in patch) s.segmentSec = Math.max(15, Math.min(300, Number(patch.segmentSec) || 60));
     if ('ntfyUrl' in patch) s.ntfyUrl = String(patch.ntfyUrl || 'https://ntfy.sh').trim();
     if ('ntfyTopic' in patch) s.ntfyTopic = String(patch.ntfyTopic || '').trim();
+    if ('pushoverUser' in patch) s.pushoverUser = String(patch.pushoverUser || '').trim();
+    if (patch.clearPushoverToken) s.pushoverToken = '';
+    else if (typeof patch.pushoverToken === 'string' && patch.pushoverToken.trim()) s.pushoverToken = patch.pushoverToken.trim();
     if ('webhookUrl' in patch) s.webhookUrl = String(patch.webhookUrl || '').trim();
     if ('flashLightsOnAlarm' in patch) s.flashLightsOnAlarm = Boolean(patch.flashLightsOnAlarm);
     if ('offlineAlerts' in patch) s.offlineAlerts = Boolean(patch.offlineAlerts);
@@ -2245,6 +2330,11 @@ export class CameraService {
       if (req.method === 'POST' && url.pathname === '/api/cameras/test') { sendJson(200, await this.testCameraConnection(JSON.parse((await readBody()).toString('utf8') || '{}'))); return true; }
       if (req.method === 'POST' && url.pathname === '/api/cameras/reorder') { sendJson(200, this.reorderCameras(JSON.parse((await readBody()).toString('utf8') || '{}').order || [])); return true; }
       if (req.method === 'POST' && url.pathname === '/api/cameras/settings') { sendJson(200, this.updateGlobalSettings(JSON.parse((await readBody()).toString('utf8') || '{}'))); return true; }
+      if (req.method === 'POST' && url.pathname === '/api/cameras/test-push') {
+        const b = JSON.parse((await readBody()).toString('utf8') || '{}');
+        sendJson(200, await this.sendTestPush(b.cameraId || ''));
+        return true;
+      }
       if (req.method === 'POST' && url.pathname === '/api/cameras/timezone') {
         const b = JSON.parse((await readBody()).toString('utf8') || '{}');
         sendJson(200, await this.syncTimezoneAll(b.timezone || this.state.settings.timezone));

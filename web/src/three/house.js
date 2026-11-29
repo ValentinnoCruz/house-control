@@ -39,10 +39,10 @@ function wallSegments(config) {
   for (const r of config.rooms) {
     if (r.outdoor) continue;
     const fw = Boolean(r.fullWalls);
-    findOrMakeLine('x', r.z, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: 1, wallColor: r.wallColor || null, fullWalls: fw });
-    findOrMakeLine('x', r.z + r.d, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: -1, wallColor: r.wallColor || null, fullWalls: fw });
-    findOrMakeLine('z', r.x, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: 1, wallColor: r.wallColor || null, fullWalls: fw });
-    findOrMakeLine('z', r.x + r.w, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: -1, wallColor: r.wallColor || null, fullWalls: fw });
+    findOrMakeLine('x', r.z, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: 1, roomId: r.id, side: 'north', wallColor: r.wallColor || null, fullWalls: fw });
+    findOrMakeLine('x', r.z + r.d, r.x, r.x + r.w).edges.push({ a: r.x, b: r.x + r.w, inside: -1, roomId: r.id, side: 'south', wallColor: r.wallColor || null, fullWalls: fw });
+    findOrMakeLine('z', r.x, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: 1, roomId: r.id, side: 'west', wallColor: r.wallColor || null, fullWalls: fw });
+    findOrMakeLine('z', r.x + r.w, r.z, r.z + r.d).edges.push({ a: r.z, b: r.z + r.d, inside: -1, roomId: r.id, side: 'east', wallColor: r.wallColor || null, fullWalls: fw });
   }
   config.openings.forEach((o, openIdx) => {
     const alongX = o.from[1] === o.to[1];
@@ -83,6 +83,8 @@ function wallSegments(config) {
         axis: l.axis, c: l.c, a: pts[i], b: pts[i + 1],
         kind: covering.length > 1 ? 'interior' : 'exterior',
         inside: covering[0].inside,
+        roomIds: [...new Set(covering.map((e) => e.roomId))],
+        sides: covering.map((e) => e.side),
         colorPos,
         colorNeg,
         fullWalls: covering.some((e) => e.fullWalls),
@@ -91,6 +93,7 @@ function wallSegments(config) {
       const prev = run[run.length - 1];
       if (prev && Math.abs(prev.b - seg.a) < EPS && prev.kind === seg.kind
         && prev.inside === seg.inside && prev.opening === seg.opening
+        && prev.roomIds[0] === seg.roomIds[0] && prev.sides[0] === seg.sides[0]
         && prev.colorPos === seg.colorPos && prev.colorNeg === seg.colorNeg
         && prev.fullWalls === seg.fullWalls) prev.b = seg.b;
       else run.push(seg);
@@ -102,6 +105,7 @@ function wallSegments(config) {
     });
     segments.push(...run);
   }
+  segments.forEach((s, idx) => { s.wallIndex = idx; });
   return segments;
 }
 
@@ -110,6 +114,10 @@ export function buildHouse(config, camDir) {
   const floors = [];
   const doors = [];
   const doorHits = [];
+  const wallHits = [];
+  const openingHits = [];
+  const wallSegmentMap = new Map();
+  const openingEntries = new Map();
   const wallEntries = [];
   const H = config.wallHeight;
   const Hi = Math.min(config.interiorWallHeight, H);
@@ -176,7 +184,22 @@ export function buildHouse(config, camDir) {
     const type = s.opening?.type;
     const segMats = wallMatsForSegment(s);
 
-    if (type === 'open') continue;
+    if (type === 'open') {
+      const openH = Math.min(2.1, (exterior || s.fullWalls) ? H : Hi);
+      const len = Math.max(0.3, b - a);
+      const hitGeo = s.axis === 'x'
+        ? new THREE.BoxGeometry(len, openH, Math.max(0.28, t + 0.1))
+        : new THREE.BoxGeometry(Math.max(0.28, t + 0.1), openH, len);
+      const hit = new THREE.Mesh(hitGeo, blocker);
+      const mid = (a + b) / 2;
+      hit.position.set(s.axis === 'x' ? mid : s.c, openH / 2, s.axis === 'x' ? s.c : mid);
+      hit.visible = false;
+      hit.userData = { kind: 'opening', index: s.opening.openIdx };
+      group.add(hit);
+      openingHits.push(hit);
+      openingEntries.set(s.opening.openIdx, { axis: s.axis, c: s.c, a, b, y0: 0, y1: openH, t, type: 'open', exterior });
+      continue;
+    }
     if (type === 'door' || type === 'garageDoor') {
       // Curb version (used when exterior wall is cut away)
       const curbGroup = new THREE.Group();
@@ -252,7 +275,7 @@ export function buildHouse(config, camDir) {
         hit.position.set(0, doorH / 2, 0);
         hit.visible = false;
         const doorIndex = doors.length;
-        hit.userData = { kind: 'door', index: doorIndex };
+        hit.userData = { kind: 'door', index: doorIndex, openIdx: s.opening.openIdx };
         doorLeaf.add(hit);
         fullGroup.add(doorLeaf);
         group.add(fullGroup);
@@ -260,6 +283,7 @@ export function buildHouse(config, camDir) {
         const maxLift = Math.max(0.8, doorH - 0.18);
         doors.push({
           index: doorIndex,
+          openIdx: s.opening.openIdx,
           mode: 'rollup',
           doorLeaf,
           open: false,
@@ -272,6 +296,7 @@ export function buildHouse(config, camDir) {
           },
         });
         doorHits.push(hit);
+        openingEntries.set(s.opening.openIdx, { axis: s.axis, c: s.c, a, b, y0: 0, y1: doorH, t: ft, type, doorIndex, fullGroup, curbGroup, exterior });
         wallEntries.push({ exterior, nx, nz, curbGroup, fullGroup });
         continue;
       }
@@ -301,13 +326,14 @@ export function buildHouse(config, camDir) {
       hit.position.set(s.axis === 'x' ? doorLen / 2 : 0, doorH / 2, s.axis === 'x' ? 0 : doorLen / 2);
       hit.visible = false;
       const doorIndex = doors.length;
-      hit.userData = { kind: 'door', index: doorIndex };
+      hit.userData = { kind: 'door', index: doorIndex, openIdx: s.opening.openIdx };
       hinge.add(hit);
       fullGroup.add(hinge);
       group.add(fullGroup);
 
       const doorState = {
         index: doorIndex,
+        openIdx: s.opening.openIdx,
         mode: 'hinge',
         hinge,
         open: false,
@@ -321,6 +347,7 @@ export function buildHouse(config, camDir) {
       };
       doors.push(doorState);
       doorHits.push(hit);
+      openingEntries.set(s.opening.openIdx, { axis: s.axis, c: s.c, a, b, y0: 0, y1: doorH, t: ft, type, doorIndex, fullGroup, curbGroup, exterior });
       wallEntries.push({ exterior, nx, nz, curbGroup, fullGroup });
       continue;
     }
@@ -328,7 +355,7 @@ export function buildHouse(config, camDir) {
 
     // Curb version (used when wall is cut away)
     const curbGroup = new THREE.Group();
-    pieceTo(curbGroup, s, a, b, 0, CURB, t, segMats);
+    const curbMesh = pieceTo(curbGroup, s, a, b, 0, CURB, t, segMats);
     group.add(curbGroup);
 
     // Full version (used when wall is standing)
@@ -344,8 +371,35 @@ export function buildHouse(config, camDir) {
       const bars = [[a, a + fw, sill, head], [b - fw, b, sill, head], [a, b, sill, sill + fw], [a, b, head - fw, head]];
       if (b - a > 1.2) bars.push([(a + b) / 2 - fw / 2, (a + b) / 2 + fw / 2, sill, head]);
       for (const [fa, fb, y0, y1] of bars) pieceTo(fullGroup, s, fa, fb, y0, y1, 0.07, frame);
+
+      const winLen = Math.max(0.3, b - a);
+      const winHitGeo = s.axis === 'x'
+        ? new THREE.BoxGeometry(winLen, Math.max(0.4, head - sill), Math.max(0.24, t + 0.08))
+        : new THREE.BoxGeometry(Math.max(0.24, t + 0.08), Math.max(0.4, head - sill), winLen);
+      const winHit = new THREE.Mesh(winHitGeo, blocker);
+      const mid = (a + b) / 2;
+      winHit.position.set(s.axis === 'x' ? mid : s.c, (sill + head) / 2, s.axis === 'x' ? s.c : mid);
+      winHit.visible = false;
+      winHit.userData = { kind: 'opening', index: s.opening.openIdx };
+      fullGroup.add(winHit);
+      openingHits.push(winHit);
+      openingEntries.set(s.opening.openIdx, { axis: s.axis, c: s.c, a, b, y0: sill, y1: head, t: t + 0.04, type: 'window', fullGroup, curbGroup, exterior });
     } else {
-      pieceTo(fullGroup, s, a, b, 0, height, t, segMats);
+      const wallMesh = pieceTo(fullGroup, s, a, b, 0, height, t, segMats);
+      const wallMeta = { kind: 'wall', wallIndex: s.wallIndex, roomId: s.roomIds[0], roomIds: s.roomIds, side: s.sides[0] };
+      wallMesh.userData = wallMeta;
+      curbMesh.userData = wallMeta;
+      // Add slightly thicker invisible click volumes so thin interior & curb walls are easy to tap in 3D
+      const wallHitStand = pieceTo(fullGroup, s, a, b, 0, height, Math.max(0.24, t + 0.08), blocker);
+      wallHitStand.visible = false;
+      wallHitStand.castShadow = wallHitStand.receiveShadow = false;
+      wallHitStand.userData = wallMeta;
+      const wallHitCurb = pieceTo(curbGroup, s, a, b, 0, CURB + 0.12, Math.max(0.26, t + 0.1), blocker);
+      wallHitCurb.visible = false;
+      wallHitCurb.castShadow = wallHitCurb.receiveShadow = false;
+      wallHitCurb.userData = wallMeta;
+      wallHits.push(wallMesh, curbMesh, wallHitStand, wallHitCurb);
+      wallSegmentMap.set(s.wallIndex, { axis: s.axis, c: s.c, a, b, y0: 0, y1: height, t, exterior, roomId: s.roomIds[0], roomIds: s.roomIds, side: s.sides[0], fullGroup, curbGroup });
       if (!exterior && !s.fullWalls && Hi < H) {
         const blk = pieceTo(fullGroup, s, a, b, Hi, H, 0.04, blocker);
         blk.receiveShadow = false;
@@ -409,5 +463,5 @@ export function buildHouse(config, camDir) {
 
   updateCutaway(camDir, 'auto');
 
-  return { group, floors, doors, doorHits, updateCutaway, updateDoors };
+  return { group, floors, doors, doorHits, wallHits, openingHits, wallSegmentMap, openingEntries, updateCutaway, updateDoors };
 }

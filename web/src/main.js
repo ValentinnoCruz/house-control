@@ -139,6 +139,7 @@ async function boot() {
   incoming.applyRemote = (update) => store.applyRemote(update);
   incoming.adopt = (state) => store.adopt(state);
   incoming.share = () => store.share();
+  incoming.camerasUpdate = (payload) => panel.setCamerasList?.(payload);
   incoming.cameraAlert = (evt) => {
     if (!evt) return;
     world?.pulseCameraAlert?.(evt.cameraId);
