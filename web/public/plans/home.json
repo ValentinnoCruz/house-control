@@ -14,7 +14,7 @@
       "name": "Garage",
       "rect": [
         0,
-        -0.05,
+        0,
         5.95,
         8.85
       ],
@@ -42,6 +42,7 @@
         2.5
       ],
       "floor": "tile",
+      "fullWalls": true,
       "locked": true
     },
     {
@@ -59,9 +60,9 @@
       "id": "living",
       "name": "Living Room",
       "rect": [
-        3.45,
+        3.5,
         8.85,
-        4.25,
+        4.2,
         4.8
       ],
       "floor": "tile",
@@ -172,12 +173,12 @@
     {
       "type": "open",
       "from": [
-        3.45,
-        11.4
+        3.5,
+        11.35
       ],
       "to": [
-        3.45,
-        13.7
+        3.5,
+        13.65
       ],
       "locked": false
     },
@@ -206,7 +207,7 @@
       "locked": false
     },
     {
-      "type": "door",
+      "type": "garageDoor",
       "from": [
         0.85,
         0
@@ -574,12 +575,13 @@
     {
       "type": "nightstand",
       "pos": [
-        7.4,
-        10.4
+        7.375,
+        10.425
       ],
       "rot": -90,
-      "width": 1.2,
-      "locked": false
+      "width": 0.4,
+      "locked": false,
+      "depth": 0.4
     },
     {
       "type": "tv",
@@ -890,7 +892,8 @@
         "service": "govee",
         "id": "C0:6B:98:17:3C:91:BB:A6"
       },
-      "locked": true
+      "locked": true,
+      "disabled": false
     },
     {
       "id": "living.tv",
@@ -1188,5 +1191,6 @@
         }
       }
     }
-  ]
+  ],
+  "cameras": []
 }

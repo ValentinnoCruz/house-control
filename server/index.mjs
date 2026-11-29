@@ -2681,6 +2681,13 @@ const server = http.createServer(async (req, res) => {
   res.end('Not found');
 });
 
+process.on('unhandledRejection', (err) => {
+  console.warn('[HouseControl] Unhandled rejection (kept alive):', err?.message || err);
+});
+process.on('uncaughtException', (err) => {
+  console.warn('[HouseControl] Uncaught exception (kept alive):', err?.message || err);
+});
+
 server.listen(PORT, '0.0.0.0', () => {
   logEvent(`House Control backend running at http://localhost:${PORT} (LAN: http://${primaryLanIp()}:${PORT})`);
 });

@@ -1083,6 +1083,10 @@ export async function bootCameras(root) {
     // ---- Girafit 4-Tab Per-Camera Settings Panel (Picture & Quality / Detection & Zones / Schedule & Storage / Audio & Device) ----
     const hwBox = h('div.cam-hw-controls', h('div.cam-muted', 'Loading camera settings…'));
     let liveCfg = null;
+    let sdFormatState = 'idle'; // 'idle' | 'confirm-reformat' | 'formatting'
+    let sdFormatResetTimer = null;
+    let sdFailSafeBusy = false;
+    let sdEjectPaused = false;
 
     async function renderHwBox() {
       const applyCfg = async (patch, label) => {
@@ -1289,18 +1293,21 @@ export async function bootCameras(root) {
         const sdMode = liveCfg ? String(liveCfg?.records?.mode || 'continuous') : String(sd.recordsMode || 'continuous');
         const sdMaxUsage = Number(liveCfg?.records?.maxUsage || sd.recordsMaxUsage || 85);
         const sdSplit = Number(liveCfg?.records?.split || sd.recordsSplitMin || 2);
+        const isFat32 = Boolean(sd.present && sd.mounted && sd.health === 'ok' && /^(vfat|fat32)$/i.test(sd.fs || ''));
         const sdProtected = Boolean(sd.mounted && sd.health === 'ok' && sdEnabled);
+        const writtenMB = Number(cam.status?.recordsBytesWrittenMB || 0);
+        const writtenFrags = Number(cam.status?.recordsFragmentsWritten || 0);
 
         const sdHealthText = !sd.checked
           ? 'Checking camera microSD status…'
           : !sd.present
-            ? 'No microSD card detected in camera — insert a FAT32 microSD card (or format one here) for power-outage recording.'
+            ? 'No microSD card detected in camera — insert a microSD card (and click Format SD if not FAT32) for power-outage recording.'
             : sd.health === 'ok'
-              ? `${sd.model ? `${sd.model} · ` : ''}${String(sd.fs || 'vfat').toUpperCase()} · ${sd.usedGB} GB / ${sd.totalGB} GB used (${sd.availGB} GB free)${sd.lastSyncAt ? ` · Last outage sync: ${new Date(sd.lastSyncAt).toLocaleTimeString()} (+${sd.lastSyncedCount})` : ''}`
-              : `microSD card detected (${sd.totalGB} GB), status: ${sd.health} — tap Format SD (FAT32) or Mount below.`;
+              ? `${sd.model ? `${sd.model} · ` : ''}${String(sd.fs || 'vfat').toUpperCase()} · ${sd.usedGB} GB / ${sd.totalGB} GB used (${sd.availGB} GB free)${writtenMB > 0 ? ` · Actively writing (${writtenMB} MB / ${writtenFrags} frags)` : ''}${sd.lastSyncAt ? ` · Last outage sync: ${new Date(sd.lastSyncAt).toLocaleTimeString()} (+${sd.lastSyncedCount})` : ''}`
+              : `microSD card detected (${sd.totalGB} GB), status: ${sd.health} — click Format SD (FAT32) below.`;
 
         const runSdOp = async (op, label, confirmMsg = '') => {
-          if (confirmMsg && !confirm(confirmMsg)) return;
+          if (confirmMsg && !confirm(confirmMsg)) return false;
           showToast(`${cam.name}: ${label}…`);
           try {
             const r = await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/sd/action`, {
@@ -1312,7 +1319,74 @@ export async function bootCameras(root) {
             if (updated) Object.assign(cam, updated);
             showToast(`${cam.name}: ${label} complete${r.sd?.health ? ` (${r.sd.health})` : ''}`, 'ok');
             renderHwBox();
-          } catch (e) { showToast(e.message, 'error'); }
+            return true;
+          } catch (e) {
+            showToast(e.message, 'error');
+            return false;
+          }
+        };
+
+        // Fail-Safe button color: Green when active & verified, Orange while enabling, Blue when off
+        const failSafeSel = sdFailSafeBusy
+          ? 'button.cam-btn.sm.state-orange'
+          : sdProtected
+            ? 'button.cam-btn.sm.state-green'
+            : 'button.cam-btn.sm.primary';
+        const failSafeLabel = sdFailSafeBusy
+          ? 'Enabling Fail-Safe…'
+          : sdProtected
+            ? 'Fail-Safe Offline Recording: ON'
+            : 'Enable Fail-Safe Offline Recording';
+
+        // Format SD button color:
+        // - Red ONLY when card is NOT FAT32
+        // - Green when formatted as FAT32
+        // - Orange when clicked to reformat (confirm arm) OR while formatting
+        const fmtBtnSel = sdFormatState === 'formatting' || sdFormatState === 'confirm-reformat'
+          ? 'button.cam-btn.sm.state-orange'
+          : isFat32
+            ? 'button.cam-btn.sm.state-green'
+            : 'button.cam-btn.sm.state-red';
+        const fmtBtnLabel = sdFormatState === 'formatting'
+          ? (isFat32 ? 'Reformatting FAT32…' : 'Formatting FAT32…')
+          : sdFormatState === 'confirm-reformat'
+            ? 'Click Again to Reformat FAT32'
+            : isFat32
+              ? 'SD Format: FAT32 (Reformat)'
+              : 'Format SD (Needs FAT32)';
+
+        const doFormatClick = async () => {
+          if (sdFormatState === 'formatting') return;
+          // If already FAT32: 1st click turns button ORANGE to confirm reformat, 2nd click executes in ORANGE then turns GREEN!
+          if (isFat32 && sdFormatState !== 'confirm-reformat') {
+            sdFormatState = 'confirm-reformat';
+            clearTimeout(sdFormatResetTimer);
+            sdFormatResetTimer = setTimeout(() => {
+              if (sdFormatState === 'confirm-reformat') { sdFormatState = 'idle'; renderHwBox(); }
+            }, 10000);
+            showToast('Reformat armed — click the orange button again within 10s to wipe & reformat FAT32', 'warn');
+            renderHwBox();
+            return;
+          }
+          clearTimeout(sdFormatResetTimer);
+          sdFormatState = 'formatting';
+          renderHwBox();
+          try {
+            const r = await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/sd/action`, {
+              method: 'POST',
+              body: JSON.stringify({ op: 'format', fs: 'vfat' }),
+            });
+            await refreshState(true);
+            const updated = (state.data?.cameras || []).find((c) => c.id === cam.id);
+            if (updated) Object.assign(cam, updated);
+            sdFormatState = 'idle';
+            showToast(`${cam.name}: FAT32 format & capacity check complete (${r.sd?.health || 'ok'})`, 'ok');
+            renderHwBox();
+          } catch (e) {
+            sdFormatState = 'idle';
+            showToast(e.message, 'error');
+            renderHwBox();
+          }
         };
 
         bodyNode = h('div.cam-hw-panel',
@@ -1336,8 +1410,11 @@ export async function bootCameras(root) {
               : '',
             h('p.cam-muted', 'Records 1-second power-loss-safe H.264 fMP4 directly onto the camera microSD card. Keeps recording if your PC shuts off or your Wi-Fi router loses power, then auto-syncs missing outage clips back to House Control when connection returns.'),
             h('div.cam-hw-grid',
-              h('button.cam-btn.primary.sm', {
+              h(failSafeSel, {
+                disabled: sdFailSafeBusy,
                 onclick: async () => {
+                  sdFailSafeBusy = true;
+                  renderHwBox();
                   showToast(`Configuring Fail-Safe offline recording on ${cam.name}…`);
                   try {
                     await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/sd/failsafe`, {
@@ -1345,14 +1422,20 @@ export async function bootCameras(root) {
                       body: JSON.stringify({ mode: sdMode === 'motion' ? 'motion' : 'continuous', splitMin: sdSplit, maxUsage: sdMaxUsage }),
                     });
                     liveCfg = await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/config`).catch(() => liveCfg);
+                    await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/sd`).catch(() => {});
                     await refreshState(true);
                     const updated = (state.data?.cameras || []).find((c) => c.id === cam.id);
                     if (updated) Object.assign(cam, updated);
-                    showToast(`${cam.name}: Fail-Safe offline SD recording enabled!`, 'ok');
+                    sdFailSafeBusy = false;
+                    showToast(`${cam.name}: Fail-Safe offline recording verified ON!`, 'ok');
                     renderHwBox();
-                  } catch (e) { showToast(e.message, 'error'); }
+                  } catch (e) {
+                    sdFailSafeBusy = false;
+                    showToast(e.message, 'error');
+                    renderHwBox();
+                  }
                 },
-              }, icon('shield', 14), 'Enable Fail-Safe Offline Recording'),
+              }, icon(sdProtected ? 'check' : 'shield', 14), failSafeLabel),
               h(`button.cam-toggle-chip${sdEnabled ? '.on' : ''}`, {
                 onclick: () => applyCfg({ records: { enabled: !sdEnabled, mode: sdMode, maxUsage: sdMaxUsage, split: sdSplit } }, !sdEnabled ? 'On-camera SD loop ON' : 'On-camera SD loop OFF'),
               }, icon('drive', 15), h('span', sdEnabled ? 'SD Loop Rec: ON' : 'SD Loop Rec: OFF')),
@@ -1400,16 +1483,28 @@ export async function bootCameras(root) {
               sd.present && !sd.mounted
                 ? h('button.cam-btn.sm', { onclick: () => runSdOp('mount', 'Mount SD') }, 'Mount SD')
                 : '',
-              sd.mounted
-                ? h('button.cam-btn.sm', { onclick: () => runSdOp('standdown', 'Pause SD for Safe Eject') }, 'Safe Eject Pause')
-                : '',
+              h(`button.cam-btn.sm${sdEjectPaused ? '.state-orange' : ''}`, {
+                onclick: async () => {
+                  const ok = await runSdOp('standdown', 'Pause SD for Safe Eject');
+                  if (ok) { sdEjectPaused = true; renderHwBox(); }
+                },
+              }, sdEjectPaused ? 'SD Paused — Safe to Eject' : 'Safe Eject Pause'),
+              h('button.cam-btn.sm', {
+                onclick: async () => {
+                  const ok = await runSdOp('resume', 'Resume SD Recording');
+                  if (ok) { sdEjectPaused = false; renderHwBox(); }
+                },
+              }, 'Resume SD'),
               sd.present
-                ? h('button.cam-btn.sm', { onclick: () => runSdOp('resume', 'Resume SD Recording') }, 'Resume SD')
+                ? h(fmtBtnSel, {
+                    disabled: sdFormatState === 'formatting',
+                    onclick: doFormatClick,
+                  }, icon(isFat32 && sdFormatState === 'idle' ? 'check' : 'drive', 14), fmtBtnLabel)
                 : '',
-              sd.present
-                ? h('button.cam-btn.sm.danger', {
-                    onclick: () => runSdOp('format', 'Format SD (FAT32 + Fake-Card Check)', `Erase EVERYTHING on ${cam.name}'s microSD card, run fake-capacity verification, and format it as FAT32? (Takes 15-60 seconds — do not unplug power)`),
-                  }, 'Format SD (FAT32)')
+              sdFormatState === 'confirm-reformat'
+                ? h('button.cam-btn.sm', {
+                    onclick: () => { clearTimeout(sdFormatResetTimer); sdFormatState = 'idle'; renderHwBox(); },
+                  }, 'Cancel')
                 : '',
             ),
           ),
@@ -1527,9 +1622,16 @@ export async function bootCameras(root) {
     activeCleanup = stopHandsFreeCall;
     mainEl.replaceChildren(view);
     if (!cam.privacyMode && cam.hasPassword && !cam.status?.authError) player.start(curMode, curQuality);
-    apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/config`)
-      .then((c) => { liveCfg = (c && !c._offline) ? c : null; renderHwBox(); })
-      .catch(() => renderHwBox());
+    Promise.all([
+      apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/config`).catch(() => null),
+      apiJson(`/api/cameras/${encodeURIComponent(cam.id)}/sd`).catch(() => null),
+    ]).then(([c, sdRes]) => {
+      liveCfg = (c && !c._offline) ? c : null;
+      if (sdRes?.sd) {
+        cam.status = { ...(cam.status || {}), sd: sdRes.sd };
+      }
+      renderHwBox();
+    }).catch(() => renderHwBox());
   }
 
   // =========================================================================
