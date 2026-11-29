@@ -458,6 +458,55 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     toggleRoomsBtn,
     toggleDrawerBtn);
 
+  /* ---------- Routines (lights + cameras) & phone favorites strip ---------- */
+
+  const ROUTINE_CHIPS = [
+    { id: 'leave', name: 'Leaving', icon: 'away', title: 'Leaving Home: all lights off + arm cameras' },
+    { id: 'home', name: "I'm Back", icon: 'home', title: "I'm Back: warm living room light after dark + disarm cameras" },
+    { id: 'bedtime', name: 'Bedtime', icon: 'moon', title: 'Bedtime: everything off except a dim bedroom glow + arm cameras' },
+  ];
+  const quickStrip = h('div.quick-strip');
+  let camsArmed = Boolean(window.__HOUSE_BOOT__?.cameras?.armed);
+
+  async function runRoutine(r) {
+    haptic('medium');
+    const snap = store.snapshotLights();
+    try {
+      const res = await call('routines.run', { id: r.id });
+      if (typeof res?.armed === 'boolean') camsArmed = res.armed;
+      renderQuickStrip();
+      toast(`${res?.name || r.name}: ${res?.updated ?? 0} lights · cameras ${res?.armed ? 'armed' : 'disarmed'}`, null, {
+        actionLabel: 'Undo lights',
+        onAction: () => { store.restoreSnapshot(snap); toast('Restored previous lights'); },
+      });
+    } catch (e) {
+      toast(`Routine failed: ${e.message}`);
+    }
+  }
+
+  function renderQuickStrip() {
+    const nodes = [];
+    nodes.push(h(`span.quick-arm${camsArmed ? '.armed' : ''}`, { title: camsArmed ? 'Cameras armed' : 'Cameras disarmed' },
+      icon(camsArmed ? 'shield' : 'unlock', 12), camsArmed ? 'Armed' : 'Disarmed'));
+    for (const r of ROUTINE_CHIPS) {
+      nodes.push(h('button.quick-chip.routine-chip', { type: 'button', title: r.title, onclick: () => runRoutine(r) },
+        icon(r.icon, 14), r.name));
+    }
+    if (isPhone) {
+      for (const id of favorites) {
+        const cfg = config.lights.find((l) => l.id === id);
+        if (!cfg) continue;
+        const on = Boolean(state.lights[id]?.on);
+        nodes.push(h(`button.quick-chip.fav-chip${on ? '.on' : ''}`, {
+          type: 'button',
+          title: `${cfg.name} (${roomName.get(cfg.room) || ''}) — tap to toggle`,
+          onclick: () => toggleLight(id),
+        }, icon('star', 12, 2.2), cfg.name));
+      }
+    }
+    quickStrip.replaceChildren(...nodes);
+  }
+
   let pendingUndoSnap = null;
   const captureUndo = () => { pendingUndoSnap = store.snapshotLights(); };
 
@@ -477,37 +526,49 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     }),
   });
 
-  let mobileExpanded = false;
+  // Phone bottom sheet with three snap points: peek (big 3D house), split (default), full (controls).
+  const SHEET_STATES = ['peek', 'split', 'full'];
+  let sheetState = 'split';
   let justDraggedAt = 0;
   const grabberLabel = h('span.grabber-label', 'Expand Controls');
-  const setMobileExpanded = (next) => {
-    mobileExpanded = Boolean(next);
-    card.classList.toggle('mobile-panel-expanded', mobileExpanded);
-    grabberLabel.textContent = mobileExpanded ? 'Show 3D House' : 'Expand Controls';
-    setTimeout(() => world?.resize(), 260);
+  const setSheetState = (next) => {
+    sheetState = SHEET_STATES.includes(next) ? next : 'split';
+    card.classList.toggle('mobile-panel-expanded', sheetState === 'full');
+    card.classList.toggle('mobile-panel-peek', sheetState === 'peek');
+    grabberLabel.textContent = sheetState === 'full' ? 'Show 3D House' : sheetState === 'peek' ? 'Show Controls' : 'Expand Controls';
+    if (sheetState !== 'full') panel.scrollTop = 0;
+    setTimeout(() => world?.resize(), 280);
   };
   const mobileGrabber = h('button.mobile-sheet-grabber', {
     type: 'button',
-    'aria-label': 'Expand or collapse controls panel',
+    'aria-label': 'Drag or tap to resize the controls panel',
     onclick: () => {
       if (Date.now() - justDraggedAt < 250) return;
       haptic('tick');
-      setMobileExpanded(!mobileExpanded);
+      setSheetState(sheetState === 'peek' ? 'split' : sheetState === 'split' ? 'full' : 'split');
     },
     onpointerdown: (ev) => {
       const startY = ev.clientY;
+      let lastDy = 0;
       const onMove = (m) => {
-        const dy = m.clientY - startY;
-        if (Math.abs(dy) > 24) {
-          justDraggedAt = Date.now();
-          setMobileExpanded(dy < 0);
-          cleanup();
-        }
+        lastDy = m.clientY - startY;
+        // Rubber-band follow so the sheet feels attached to the finger.
+        panel.style.transition = 'none';
+        panel.style.transform = `translateY(${Math.max(-60, Math.min(120, lastDy * 0.45))}px)`;
       };
       const cleanup = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', cleanup);
         window.removeEventListener('pointercancel', cleanup);
+        panel.style.transition = '';
+        panel.style.transform = '';
+        if (Math.abs(lastDy) < 24) return;
+        justDraggedAt = Date.now();
+        haptic('tick');
+        const idx = SHEET_STATES.indexOf(sheetState);
+        const steps = Math.abs(lastDy) > 220 ? 2 : 1;
+        const nextIdx = Math.max(0, Math.min(2, idx + (lastDy < 0 ? steps : -steps)));
+        setSheetState(SHEET_STATES[nextIdx]);
       };
       window.addEventListener('pointermove', onMove, { passive: true });
       window.addEventListener('pointerup', cleanup, { once: true });
@@ -524,6 +585,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     mobileGrabber,
     navBar,
     toolsDrawer,
+    quickStrip,
     livingDock.el,
     scenes, rooms,
     listHead,
@@ -986,7 +1048,8 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     }
 
     // Touch-first Quick Favorites bar at the top when viewing Whole Home
-    if (ui.room === 'all' && favorites.size > 0) {
+    // (phones show favorites as compact chips in the quick strip instead).
+    if (ui.room === 'all' && favorites.size > 0 && !isPhone) {
       const favList = [...favorites].map((id) => favTiles.get(id)).filter(Boolean);
       if (favList.length) {
         const isFavClosed = collapsedRooms.has('__favorites__');
@@ -1847,29 +1910,34 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
     async function loadActivity() {
       try {
-        const [res, pushCfg] = await Promise.all([
+        const [res, pushCfg, keyCfg] = await Promise.all([
           call('system.activity'),
           call('push.info').catch(() => ({})),
+          call('quick.key').catch(() => ({ required: false, key: '', suffix: '' })),
         ]);
         const log = res?.log || [];
         const hw = res?.hardware || {};
         const baseApi = (baseChoice === 'tailscale' && tailscaleBase) ? tailscaleBase : lanBase;
+        const k = keyCfg.suffix || '';
 
         const quickHooks = [
-          { label: 'All Lights Toggle', url: `${baseApi}/api/quick/all/toggle` },
-          { label: 'All Lights OFF', url: `${baseApi}/api/quick/all/off` },
-          { label: 'Preset: Movie Glow', url: `${baseApi}/api/quick/preset/movie` },
-          { label: 'Preset: Cozy 2400K', url: `${baseApi}/api/quick/preset/cozy` },
-          { label: 'Preset: Bright 100%', url: `${baseApi}/api/quick/preset/bright` },
-          { label: 'Arm Cameras', url: `${baseApi}/api/quick/cameras/arm` },
-          { label: 'Disarm Cameras', url: `${baseApi}/api/quick/cameras/disarm` },
+          { label: 'Presence: Arrived Home', url: `${baseApi}/api/quick/presence/home${k}` },
+          { label: 'Presence: Left Home', url: `${baseApi}/api/quick/presence/away${k}` },
+          ...ROUTINE_CHIPS.map((r) => ({ label: `Routine: ${r.title.split(':')[0]}`, url: `${baseApi}/api/quick/routine/${r.id}${k}` })),
+          { label: 'All Lights Toggle', url: `${baseApi}/api/quick/all/toggle${k}` },
+          { label: 'All Lights OFF', url: `${baseApi}/api/quick/all/off${k}` },
+          { label: 'Preset: Movie Glow', url: `${baseApi}/api/quick/preset/movie${k}` },
+          { label: 'Preset: Cozy 2400K', url: `${baseApi}/api/quick/preset/cozy${k}` },
+          { label: 'Preset: Bright 100%', url: `${baseApi}/api/quick/preset/bright${k}` },
+          { label: 'Arm Cameras', url: `${baseApi}/api/quick/cameras/arm${k}` },
+          { label: 'Disarm Cameras', url: `${baseApi}/api/quick/cameras/disarm${k}` },
           ...config.scenes.slice(0, 5).map((s) => ({
             label: `Scene: ${s.name}`,
-            url: `${baseApi}/api/quick/scene/${encodeURIComponent(s.id)}`,
+            url: `${baseApi}/api/quick/scene/${encodeURIComponent(s.id)}${k}`,
           })),
           ...roomsWithLights.slice(0, 5).map((r) => ({
             label: `Toggle ${r.name}`,
-            url: `${baseApi}/api/quick/room/${encodeURIComponent(r.id)}/toggle`,
+            url: `${baseApi}/api/quick/room/${encodeURIComponent(r.id)}/toggle${k}`,
           })),
         ];
 
@@ -1889,9 +1957,14 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         const shortcutRecipe = [
           'iPhone 16 Apple Shortcuts / Action Button / Siri Setup (via Tailscale)',
           `1. Open Apple Shortcuts -> "+" -> Add Action -> "Get Contents of URL"`,
-          `2. Paste URL (for example Toggle All Lights: ${baseApi}/api/quick/all/toggle)`,
+          `2. Paste URL (for example Toggle All Lights: ${baseApi}/api/quick/all/toggle${k})`,
           `3. Tap Show More -> Method: GET`,
           `4. Add to Home Screen, Lock Screen Widget, or Settings -> Action Button -> Shortcut`,
+          '',
+          'Automatic arrive / leave (Personal Automation):',
+          '1. Shortcuts -> Automation -> "+" -> Arrive (or Leave) -> pick your home location -> Run Immediately',
+          `2. Add "Get Contents of URL" with ${baseApi}/api/quick/presence/home${k} (Arrive) or ${baseApi}/api/quick/presence/away${k} (Leave)`,
+          '3. Tailscale must be connected on the iPhone for this to reach the house when away.',
           '',
           ...quickHooks.map((hk) => `- ${hk.label}: ${hk.url}`),
         ].join('\n');
@@ -1976,6 +2049,30 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
                   toast('Copied iPhone Action Button & Siri Shortcuts recipe');
                 },
               }, icon('copy', 12), 'Copy iOS Guide'))),
+          h('div.sched-row.quick-key-row',
+            h('div.sched-main',
+              h('b', keyCfg.required ? 'Hook key required' : 'Hook key off (open on Wi-Fi / Tailscale)'),
+              h('span.webhook-url', keyCfg.required
+                ? 'Shortcut URLs below include ?key=… — re-copy them after regenerating.'
+                : 'Turn on so only URLs with your private key can trigger lights & cameras.')),
+            h('div.sched-actions',
+              h(`button.pill.tiny${keyCfg.required ? '.active' : ''}`, {
+                type: 'button',
+                onclick: async () => {
+                  await call('quick.key', { required: !keyCfg.required });
+                  toast(keyCfg.required ? 'Hook key disabled' : 'Hook key enabled — re-copy your iPhone Shortcut URLs');
+                  loadActivity();
+                },
+              }, icon(keyCfg.required ? 'lock' : 'unlock', 12), keyCfg.required ? 'On' : 'Off'),
+              keyCfg.required ? h('button.pill.tiny', {
+                type: 'button',
+                onclick: () => guestPinLock.guard(async () => {
+                  if (!confirm('Regenerate the hook key? Existing iPhone Shortcuts and camera embed links using the old key will stop working.')) return;
+                  await call('quick.key', { regenerate: true });
+                  toast('New hook key generated — update your Shortcuts');
+                  loadActivity();
+                }),
+              }, icon('rotate', 12), 'New Key') : null)),
           ...quickHooks.map((hk) => h('div.sched-row',
             h('div.sched-main', h('b', hk.label), h('span.webhook-url', hk.url)),
             h('div.sched-actions',
@@ -2796,6 +2893,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
     for (const t of tiles.values()) t.update();
     for (const ft of favTiles.values()) ft.update();
+    renderQuickStrip();
     sheetView?.update();
     updateEnvButtons();
     const m = css(mood());
@@ -2845,6 +2943,30 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     toastEl.timer = setTimeout(() => toastEl.classList.remove('show', 'has-undo'), actionBtn ? 5500 : 3200);
   }
 
+  /* ---------- camera offline badge (header button + Cameras pill) ---------- */
+  const OFFLINE_BADGE_MS = 60 * 1000;
+  const camOfflineBadge = h('span.cam-offline-badge', { hidden: true });
+  const camPillLabel = h('span', 'Cameras');
+  camerasPill.replaceChildren(icon('video', 12), camPillLabel, camOfflineBadge);
+  secCamBtn.append(h('span.cam-offline-dot', { hidden: true }));
+  function updateCameraHealth() {
+    const now = Date.now();
+    const offline = liveCameras.filter((c) => c.status && c.status.online === false
+      && c.status.offlineSince && (now - c.status.offlineSince) > OFFLINE_BADGE_MS);
+    const n = offline.length;
+    camOfflineBadge.hidden = n === 0;
+    camOfflineBadge.textContent = n === liveCameras.length && n > 1 ? 'All offline' : `${n} offline`;
+    camerasPill.classList.toggle('cam-warn', n > 0);
+    camerasPill.title = n
+      ? `Offline: ${offline.map((c) => c.name || c.id).join(', ')} — check power / Wi-Fi`
+      : 'Open Security Cameras Hub (Live Grid, 24h Timeline, Motion Alerts, Two-Way Talk & Siren)';
+    const dot = secCamBtn.querySelector('.cam-offline-dot');
+    if (dot) dot.hidden = n === 0;
+    secCamBtn.classList.toggle('cam-warn', n > 0);
+  }
+  updateCameraHealth();
+  setInterval(updateCameraHealth, 30 * 1000);
+
   store.on(() => update());
   window.addEventListener('keydown', (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
@@ -2879,10 +3001,13 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     openCameraPip,
     get room() { return ui.room; },
     setCamerasList(payload) {
+      if (typeof payload?.armed === 'boolean') camsArmed = payload.armed;
       if (Array.isArray(payload?.cameras)) {
         liveCameras = payload.cameras;
         layoutTiles();
       }
+      updateCameraHealth();
+      renderQuickStrip();
     },
     setNotch(x) { card.style.setProperty('--notch-x', `${x}px`); },
     setAgentLive(live) { aiBadge.hidden = !live; },

@@ -224,10 +224,35 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     polygonOffsetFactor: -1,
   });
   const hlWallEdgeMat = new THREE.LineBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.98 });
+  // Hover preview (editor): faint white outline so you can see what a click will select.
+  const hoverOverlay = new THREE.Group();
+  hoverOverlay.renderOrder = 890;
+  scene.add(hoverOverlay);
+  const hoverFillMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.08,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  const hoverEdgeMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 });
+  let overlayTarget = selectionOverlay;
+  let overlayHover = false;
+  // Opening (door/window) being slid along its wall: shifts its highlight before the walls are rebuilt.
+  let openingDragOffset = null;
   const hlRingGeoBox = new THREE.Box3();
   const hlRingSize = new THREE.Vector3();
   const hlRingCenter = new THREE.Vector3();
   let currentSelection = { primary: null, extras: [] };
+
+  function clearOverlayGroup(group) {
+    while (group.children.length) {
+      const child = group.children[group.children.length - 1];
+      group.remove(child);
+      child.geometry?.dispose?.();
+    }
+  }
 
   function clearSelectionOverlay() {
     while (selectionOverlay.children.length) {
@@ -242,27 +267,34 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     const py = Math.max(0.08, sy + 0.05);
     const pz = Math.max(0.14, sz + 0.05);
     const geo = new THREE.BoxGeometry(px, py, pz);
-    const mesh = new THREE.Mesh(geo, warm ? hlWallFillMat : hlFillMat);
+    const fillMat = overlayHover ? hoverFillMat : (warm ? hlWallFillMat : hlFillMat);
+    const edgeMat = overlayHover ? hoverEdgeMat : (warm ? hlWallEdgeMat : hlEdgeMat);
+    const mesh = new THREE.Mesh(geo, fillMat);
     mesh.position.set(cx, cy, cz);
     mesh.renderOrder = 900;
 
     const edgesGeo = new THREE.EdgesGeometry(geo);
-    const edges = new THREE.LineSegments(edgesGeo, warm ? hlWallEdgeMat : hlEdgeMat);
+    const edges = new THREE.LineSegments(edgesGeo, edgeMat);
     edges.position.set(cx, cy, cz);
     edges.renderOrder = 901;
+
+    if (overlayHover) {
+      overlayTarget.add(mesh, edges);
+      return;
+    }
 
     const xrayEdges = new THREE.LineSegments(edgesGeo.clone(), hlXrayEdgeMat);
     xrayEdges.position.set(cx, cy, cz);
     xrayEdges.renderOrder = 902;
 
-    selectionOverlay.add(mesh, edges, xrayEdges);
+    overlayTarget.add(mesh, edges, xrayEdges);
 
     if (floorRing) {
       const ringGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(px + 0.14, 0.02, pz + 0.14));
       const ring = new THREE.LineSegments(ringGeo, warm ? hlWallEdgeMat : hlEdgeMat);
       ring.position.set(cx, 0.015, cz);
       ring.renderOrder = 903;
-      selectionOverlay.add(ring);
+      overlayTarget.add(ring);
     }
   }
 
@@ -311,7 +343,8 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
       const entry = house.openingEntries?.get(t.index);
       if (entry) {
         const len = Math.max(0.3, entry.b - entry.a);
-        const mid = (entry.a + entry.b) / 2;
+        const shift = openingDragOffset?.index === t.index ? openingDragOffset.d : 0;
+        const mid = (entry.a + entry.b) / 2 + shift;
         const standing = entry.fullGroup ? entry.fullGroup.visible : true;
         const y0 = standing ? entry.y0 : 0;
         const y1 = standing ? entry.y1 : 0.16;
@@ -344,14 +377,39 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
       const r = config.rooms.find((x) => x.id === t.id);
       if (!r) return;
       const fillGeo = new THREE.BoxGeometry(r.w, 0.016, r.d);
-      const fillMesh = new THREE.Mesh(fillGeo, hlFillMat);
+      const fillMesh = new THREE.Mesh(fillGeo, overlayHover ? hoverFillMat : hlFillMat);
       fillMesh.position.set(r.x + r.w / 2, 0.012, r.z + r.d / 2);
       fillMesh.renderOrder = 900;
       const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(r.w, 0.04, r.d));
-      const edgeMesh = new THREE.LineSegments(edgeGeo, hlEdgeMat);
+      const edgeMesh = new THREE.LineSegments(edgeGeo, overlayHover ? hoverEdgeMat : hlEdgeMat);
       edgeMesh.position.set(r.x + r.w / 2, 0.025, r.z + r.d / 2);
       edgeMesh.renderOrder = 901;
-      selectionOverlay.add(fillMesh, edgeMesh);
+      overlayTarget.add(fillMesh, edgeMesh);
+    }
+  }
+
+  function sameTarget(a, b) {
+    if (!a || !b || a.kind !== b.kind) return false;
+    if (a.kind === 'furniture' || a.kind === 'opening') return a.index === b.index;
+    if (a.kind === 'wall') return a.wallIndex === b.wallIndex;
+    if (a.kind === 'camera') return (a.cameraId || a.id) === (b.cameraId || b.id);
+    return a.id === b.id;
+  }
+
+  // Doors report kind 'door' when hovered; the editor works with their opening.
+  const asSelectable = (t) => (t?.kind === 'door' ? { kind: 'opening', index: t.openIdx } : t);
+
+  function rebuildHoverOverlay() {
+    clearOverlayGroup(hoverOverlay);
+    const t = asSelectable(hovered);
+    if (!isSelectable || !t || t.kind === 'room' || dragItem?.moved) return;
+    const sel = [currentSelection.primary, ...currentSelection.extras];
+    if (sel.some((s) => sameTarget(s, t))) return;
+    overlayTarget = hoverOverlay;
+    overlayHover = true;
+    try { addHighlightForTarget(t); } finally {
+      overlayTarget = selectionOverlay;
+      overlayHover = false;
     }
   }
 
@@ -359,6 +417,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     clearSelectionOverlay();
     if (currentSelection.primary) addHighlightForTarget(currentSelection.primary);
     for (const extra of currentSelection.extras) addHighlightForTarget(extra);
+    rebuildHoverOverlay();
   }
 
   /* ---------- 3D Room Temperature & Wattage Heatmap Overlay ---------- */
@@ -840,17 +899,45 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
       v.copy(pin.group.position).project(camera);
       return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
     }
-    return null;
+    // Editor-only anchors so hover labels can name furniture, doors, windows and walls.
+    if (!isSelectable || !t) return null;
+    if (t.kind === 'furniture') {
+      const grp = furnitureByIndex.get(t.index);
+      if (!grp) return null;
+      hlRingGeoBox.setFromObject(grp);
+      if (hlRingGeoBox.isEmpty()) return null;
+      hlRingGeoBox.getCenter(hlRingCenter);
+      v.set(hlRingCenter.x, hlRingGeoBox.max.y, hlRingCenter.z);
+    } else if (t.kind === 'opening' || t.kind === 'door') {
+      const entry = house.openingEntries?.get(t.kind === 'door' ? t.openIdx : t.index);
+      if (!entry) return null;
+      const mid = (entry.a + entry.b) / 2;
+      const standing = entry.fullGroup ? entry.fullGroup.visible : true;
+      const y = standing ? entry.y1 : 0.2;
+      v.set(entry.axis === 'x' ? mid : entry.c, y, entry.axis === 'x' ? entry.c : mid);
+    } else if (t.kind === 'wall') {
+      const seg = house.wallSegmentMap?.get(t.wallIndex);
+      if (!seg) return null;
+      const mid = (seg.a + seg.b) / 2;
+      const y = seg.curbGroup?.visible ? 0.2 : seg.y1;
+      v.set(seg.axis === 'x' ? mid : seg.c, y, seg.axis === 'x' ? seg.c : mid);
+    } else {
+      return null;
+    }
+    v.project(camera);
+    return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
   }
 
   function setHover(t) {
-    const same = hovered?.kind === t?.kind && hovered?.id === t?.id && hovered?.index === t?.index;
+    const same = hovered?.kind === t?.kind && hovered?.id === t?.id && hovered?.index === t?.index
+      && hovered?.wallIndex === t?.wallIndex && hovered?.openIdx === t?.openIdx;
     if (same) return;
     const prev = unitOf(hovered);
     if (prev) prev.hoverGoal = 0;
     hovered = t && (t.kind !== 'room' || isEditable) ? t : null;
     const next = unitOf(hovered);
     if (next) next.hoverGoal = 1;
+    rebuildHoverOverlay();
     if (dragItem?.moved || drag?.moved) {
       canvas.style.cursor = 'grabbing';
     } else if (hovered && hovered.kind !== 'room') {
@@ -897,6 +984,24 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
 
     if (isEditable && onMove && ev.button === 0 && !ev.shiftKey) {
       const hit = pick(ev);
+      // Doors / windows / archways slide along their wall; the walls rebuild when you let go.
+      if (hit && (hit.kind === 'opening' || hit.kind === 'door')) {
+        const index = hit.kind === 'door' ? hit.openIdx : hit.index;
+        const entry = house.openingEntries?.get(index);
+        const pt = pickFloorPoint(ev, 0);
+        if (entry && pt && !config.openings?.[index]?.locked) {
+          dragItem = {
+            kind: 'opening',
+            target: { kind: 'opening', index },
+            axis: entry.axis,
+            startAlong: entry.axis === 'x' ? pt[0] : pt[1],
+            startClient: [ev.clientX, ev.clientY],
+            d: 0,
+            moved: false,
+          };
+          return;
+        }
+      }
       if (hit && (hit.kind === 'furniture' || hit.kind === 'light' || hit.kind === 'camera') && !isTargetLocked(hit)) {
         const obj = object3DOf(hit);
         const yPlane = obj ? obj.position.y : 0;
@@ -957,6 +1062,26 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
       if (!dragItem.moved && Math.hypot(dx, dy) > 4) {
         dragItem.moved = true;
         canvas.style.cursor = 'grabbing';
+        clearOverlayGroup(hoverOverlay);
+      }
+      if (dragItem.moved && dragItem.kind === 'opening') {
+        const pt = pickFloorPoint(ev, 0);
+        if (pt) {
+          const along = dragItem.axis === 'x' ? pt[0] : pt[1];
+          const d = Math.round((along - dragItem.startAlong) / 0.05) * 0.05;
+          if (d !== dragItem.d) {
+            // The editor may clamp the slide to the wall's length and returns the delta it applied.
+            const applied = onMove?.({ ...dragItem.target, delta: Math.round(d * 100) / 100, axis: dragItem.axis }, [0, 0], false);
+            dragItem.d = typeof applied === 'number' ? applied : Math.round(d * 100) / 100;
+            openingDragOffset = { index: dragItem.target.index, d: dragItem.d };
+            if (!sameTarget(currentSelection.primary, dragItem.target)) {
+              currentSelection = { primary: dragItem.target, extras: [] };
+            }
+            rebuildSelectionOverlay();
+            wake(2);
+          }
+        }
+        return;
       }
       if (dragItem.moved) {
         const pt = pickFloorPoint(ev, dragItem.yPlane);
@@ -1007,6 +1132,17 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
       const item = dragItem;
       dragItem = null;
       canvas.style.cursor = 'grab';
+      if (item.kind === 'opening') {
+        openingDragOffset = null;
+        if (item.moved && item.d !== 0) {
+          onMove?.({ ...item.target, delta: item.d, axis: item.axis }, [0, 0], true);
+        } else {
+          rebuildSelectionOverlay();
+          onPick(item.target);
+        }
+        wake(3);
+        return;
+      }
       if (item.moved) {
         onMove?.(item.target, item.lastPos, true);
       } else {
@@ -1057,6 +1193,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onMove, ed
     fingers.delete(ev.pointerId);
     if (!fingers.size) pinch = null;
     drag = null;
+    if (dragItem?.kind === 'opening') { openingDragOffset = null; rebuildSelectionOverlay(); }
     dragItem = null;
   });
   canvas.addEventListener('pointerleave', () => { if (!drag && !dragItem) setHover(null); });

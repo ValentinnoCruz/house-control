@@ -8,6 +8,7 @@ import { h, clamp } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
 import { isNative, isWebBackend, call } from '../bridge.js';
 import { createConnections } from './connections.js';
+import { dashboardButton } from '../hub.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const sv = (tag, attrs = {}, ...kids) => {
@@ -203,7 +204,21 @@ export async function bootEditor(root) {
   const saveBtn = h('button.btn.primary', { onclick: save }, icon('check', 15, 2.4), 'Save & apply');
   const toastEl = h('div.toast');
 
-  const sidebar = h('aside.side');
+  // Sidebar: a sticky search box above the list. The box stays mounted so typing never loses focus.
+  let sidebarQuery = '';
+  const sidebarList = h('div.side-list');
+  const sidebarSearch = h('input.side-search-input', {
+    type: 'search',
+    placeholder: 'Search furniture, doors, lights…  ( / )',
+    'aria-label': 'Search the floor plan',
+    spellcheck: 'false',
+  });
+  sidebarSearch.addEventListener('input', () => { sidebarQuery = sidebarSearch.value.trim().toLowerCase(); renderSidebar(); });
+  sidebarSearch.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { sidebarSearch.value = ''; sidebarQuery = ''; renderSidebar(); sidebarSearch.blur(); }
+    if (e.key === 'Enter') sidebarList.querySelector('.row[role="button"]')?.click();
+  });
+  const sidebar = h('aside.side', h('div.side-search', icon('search', 13), sidebarSearch), sidebarList);
   const plan = sv('svg', { class: 'plan', tabindex: 0 });
   const inspector = h('div.inspector');
   const previewHost = h('div.preview');
@@ -308,6 +323,7 @@ export async function bootEditor(root) {
 
   const editorRoot = h('div.editor',
     h('header.bar',
+      dashboardButton('button.btn.dash-btn', 15),
       h('div.bar-title', icon('home', 17), nameInput),
       h('div.bar-actions',
         h('button.btn', { title: 'Show 2D Floor Plan settings', onclick: () => { if (previewSize === 'full') { previewSize = 'normal'; updatePreviewControls(); setTimeout(() => world?.resize(), 40); } select({ kind: 'home' }); } }, icon('box', 14), '2D Floor Plan'),
@@ -668,6 +684,45 @@ export async function bootEditor(root) {
     previewTimer = setTimeout(buildPreview, delay);
   }
 
+  /* ---------- 3D hover label: names what the pointer is over before you click ---------- */
+  const hoverLabel = h('div.preview-hover-label', { hidden: true });
+  function hoverInfo(t) {
+    if (t.kind === 'furniture') {
+      const item = doc.furniture[t.index];
+      if (!item) return null;
+      const room = roomForFurniture(item);
+      return { name: item.name || FURNITURE_LABELS[item.type] || item.type, sub: room?.name || 'Unassigned', locked: item.locked };
+    }
+    if (t.kind === 'door' || t.kind === 'opening') {
+      const o = doc.openings[t.kind === 'door' ? t.openIdx : t.index];
+      if (!o) return null;
+      const info = roomsTouchingOpening(o);
+      const where = info.otherRoom
+        ? `${info.primaryRoom.name} ↔ ${info.otherRoom.name}`
+        : `${info.primaryRoom?.name || 'Exterior'}${info.primaryRoom ? ' · exterior' : ''}`;
+      return { name: openingDisplayName(o), sub: where, locked: o.locked };
+    }
+    if (t.kind === 'wall') {
+      const r = doc.rooms.find((x) => x.id === t.roomId);
+      return r ? { name: `${r.name || r.id} wall`, sub: t.side ? `${t.side} side` : '', locked: r.locked } : null;
+    }
+    const list = doc[KEYS[t.kind]];
+    const item = list?.find((x) => x.id === t.id || (t.cameraId && x.cameraId === t.cameraId));
+    if (!item) return null;
+    return { name: item.name || item.id, sub: roomName(item.room), locked: item.locked };
+  }
+  function showHoverLabel(t) {
+    const info = t && Number.isFinite(t.x) ? hoverInfo(t) : null;
+    if (!info) { hoverLabel.hidden = true; return; }
+    hoverLabel.replaceChildren(...[
+      info.locked ? icon('lock', 11, 2.4) : null,
+      h('b', info.name),
+      info.sub ? h('span', info.sub) : null,
+    ].filter(Boolean));
+    hoverLabel.style.transform = `translate(${Math.round(t.x)}px, ${Math.round(t.y)}px) translate(-50%, calc(-100% - 10px))`;
+    hoverLabel.hidden = false;
+  }
+
   function buildPreview() {
     previewToggle.replaceChildren(icon(previewLights ? 'bright' : 'moon', 14), previewLights ? 'Lights on' : 'Lights off');
     updatePreviewControls();
@@ -676,12 +731,13 @@ export async function bootEditor(root) {
     world?.dispose();
     world = null;
     const canvas = h('canvas');
-    previewHost.replaceChildren(canvas);
+    hoverLabel.hidden = true;
+    previewHost.replaceChildren(canvas, hoverLabel);
     try {
       world = createWorld(canvas, valid, previewStore(valid), {
         editable: edit3D,
         selectable: true,
-        onHover() {},
+        onHover(t) { showHoverLabel(t); },
         onPick(t) {
           if (!t) { select({ kind: 'home' }); return; }
           if (t.kind === 'furniture') {
@@ -770,6 +826,20 @@ export async function bootEditor(root) {
               dirty = true;
               renderPlan();
             }
+          } else if (t.kind === 'opening') {
+            const applied = slideOpening(t.index, t.delta, committed);
+            if (committed) {
+              lastSnapshotKey = null;
+              multiSel.clear();
+              sel = { kind: 'opening', index: t.index };
+              touch();
+              if (applied !== 0) toast(`Moved ${openingDisplayName(doc.openings[t.index]).toLowerCase()} ${applied > 0 ? '+' : ''}${fix(applied)} m along the wall`);
+            } else {
+              dirty = true;
+              renderPlan();
+              render3DEditBar();
+            }
+            return applied;
           }
         },
       });
@@ -792,6 +862,49 @@ export async function bootEditor(root) {
 
   function openingDisplayName(item) {
     return ({ door: 'Door', garageDoor: 'Garage Door', window: 'Window', open: 'Archway' }[item?.type] || item?.type || 'Door');
+  }
+
+  // 3D drag of a door/window/archway: slide it along its wall from where the drag started,
+  // clamped so it never runs past the end of the wall it sits in. Returns the delta applied.
+  let openingSlide = null;
+  function slideOpening(index, delta, committed) {
+    const o = doc.openings[index];
+    if (!o || o.locked) return 0;
+    if (!openingSlide || openingSlide.index !== index || performance.now() - openingSlide.at > 1500) {
+      snapshot(`3d-open-${index}`);
+      openingSlide = { index, from: [...o.from], to: [...o.to] };
+    }
+    openingSlide.at = performance.now();
+    const base = openingSlide;
+    const alongX = Math.abs(base.to[1] - base.from[1]) <= Math.abs(base.to[0] - base.from[0]);
+    const ai = alongX ? 0 : 1;
+    const ci = alongX ? 1 : 0;
+    const lo = Math.min(base.from[ai], base.to[ai]);
+    const hi = Math.max(base.from[ai], base.to[ai]);
+    const c = base.from[ci];
+    // Wall extent: every room edge on the same line that the opening currently overlaps, merged.
+    let wallLo = lo;
+    let wallHi = hi;
+    for (const r of doc.rooms) {
+      const [rx, rz, rw, rd] = r.rect;
+      const edgesAt = alongX ? [rz, rz + rd] : [rx, rx + rw];
+      if (!edgesAt.some((e) => Math.abs(e - c) <= 0.12)) continue;
+      const a = alongX ? rx : rz;
+      const b = alongX ? rx + rw : rz + rd;
+      if (Math.min(b, hi) - Math.max(a, lo) <= 0) continue;
+      wallLo = Math.min(wallLo, a);
+      wallHi = Math.max(wallHi, b);
+    }
+    const margin = 0.05;
+    const minD = (wallLo + margin) - lo;
+    const maxD = (wallHi - margin) - hi;
+    const d = fix(clamp(Number(delta) || 0, Math.min(0, minD), Math.max(0, maxD)));
+    o.from = [...base.from];
+    o.to = [...base.to];
+    o.from[ai] = fix(base.from[ai] + d);
+    o.to[ai] = fix(base.to[ai] + d);
+    if (committed) openingSlide = null;
+    return d;
   }
 
   function roomForFurniture(item) {
@@ -1172,7 +1285,20 @@ export async function bootEditor(root) {
         }, allCollapsed ? 'Expand all' : 'Collapse all')),
     ];
 
-    if (sidebarMode === 'room') {
+    if (sidebarQuery) {
+      nodes.length = 1; // keep the Home row; show flat search results instead of folders
+      const results = [];
+      for (const kind of Object.keys(KEYS)) {
+        (doc[KEYS[kind]] || []).forEach((item, index) => {
+          const [name, sub] = rowLabel(kind, item);
+          const hay = `${name} ${sub} ${item.type || ''} ${item.id || ''} ${TITLES[kind] || kind}`.toLowerCase();
+          if (sidebarQuery.split(/\s+/).every((w) => hay.includes(w))) results.push({ kind, item, index });
+        });
+      }
+      nodes.push(h('div.group', h('span', results.length ? `${results.length} match${results.length === 1 ? '' : 'es'}` : 'No matches'),
+        h('button.btn.link', { onclick: () => { sidebarSearch.value = ''; sidebarQuery = ''; renderSidebar(); } }, 'Clear')));
+      for (const r of results.slice(0, 120)) nodes.push(renderItemRow(r.kind, r.item, r.index));
+    } else if (sidebarMode === 'room') {
       renderSidebarByRoom(nodes);
     } else {
       for (const kind of allKinds) {
@@ -1217,7 +1343,7 @@ export async function bootEditor(root) {
       }
     }
     const top = sidebar.scrollTop;
-    sidebar.replaceChildren(...nodes);
+    sidebarList.replaceChildren(...nodes);
     sidebar.scrollTop = top;
   }
 
@@ -2736,6 +2862,12 @@ export async function bootEditor(root) {
   window.addEventListener('keydown', (ev) => {
     const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
     if (ev.code === 'Space' && !typing) spaceDown = true;
+    if (!typing && (ev.key === '/' || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'f'))) {
+      ev.preventDefault();
+      sidebarSearch.focus();
+      sidebarSearch.select();
+      return;
+    }
 
     if ((ev.metaKey || ev.ctrlKey) && !typing) {
       const k = ev.key.toLowerCase();

@@ -1710,6 +1710,74 @@ async function getSystemHealthPayload() {
   };
 }
 
+function quickKeySuffix() {
+  const s = cameras.state.settings || {};
+  return s.quickKeyRequired && s.integrationToken ? `?key=${encodeURIComponent(s.integrationToken)}` : '';
+}
+
+// Optional shared key for /api/quick/* hooks. Loopback (this PC) is always allowed.
+function quickKeyOk(req, url) {
+  const s = cameras.state.settings || {};
+  if (!s.quickKeyRequired) return true;
+  const addr = String(req.socket?.remoteAddress || '');
+  if (!req.headers['x-forwarded-for'] && /^(127\.|::1$|::ffff:127\.)/.test(addr)) return true;
+  const provided = url.searchParams.get('key') || url.searchParams.get('token') || req.headers['x-house-token'] || '';
+  return Boolean(s.integrationToken && provided && provided === s.integrationToken);
+}
+
+/* ---------- Routines: lights + camera arming in one tap (also used by iPhone presence) ---------- */
+const ROUTINES = [
+  { id: 'leave', name: 'Leaving Home', icon: 'away', desc: 'All lights off, cameras armed' },
+  { id: 'home', name: "I'm Back", icon: 'home', desc: 'Warm welcome light after dark, cameras disarmed' },
+  { id: 'bedtime', name: 'Bedtime', icon: 'moon', desc: 'Everything off but a dim bedroom glow, cameras armed' },
+];
+
+function findRoomByPattern(plan, re) {
+  return (plan.rooms || []).find((r) => re.test(`${r.id} ${r.name}`)) || null;
+}
+
+async function runRoutine(id, source = 'Routine') {
+  const routine = ROUTINES.find((r) => r.id === id);
+  if (!routine) throw new Error(`Unknown routine "${id}"`);
+  const plan = plans.currentPlanObject();
+  const lights = (plan.lights || []).filter((x) => !x.disabled);
+  const lightsUpdate = {};
+  const setLight = async (l, patch) => {
+    lightsUpdate[l.id] = patch;
+    await handleBridgeMessage({ type: 'command', kind: 'light', id: l.id, patch, state: patch }).catch(() => {});
+  };
+  let armed = null;
+  const hour = new Date().getHours();
+  const isDark = hour >= 17 || hour < 7;
+
+  if (id === 'leave') {
+    for (const l of lights) await setLight(l, { on: false });
+    armed = true;
+  } else if (id === 'home') {
+    const living = findRoomByPattern(plan, /living|lounge|family|main|great/i) || plan.rooms?.[0];
+    if (isDark && living) {
+      for (const l of lights.filter((x) => x.room === living.id)) {
+        await setLight(l, { on: true, brightness: 0.5, temp: 2600, color: null });
+      }
+    }
+    armed = false;
+  } else if (id === 'bedtime') {
+    const bedroom = findRoomByPattern(plan, /bed|master|sleep/i);
+    for (const l of lights) {
+      if (bedroom && l.room === bedroom.id) await setLight(l, { on: true, brightness: 0.12, temp: 2200, color: null });
+      else await setLight(l, { on: false });
+    }
+    armed = true;
+  }
+
+  if (armed !== null) cameras.updateGlobalSettings({ armed });
+  if (Object.keys(lightsUpdate).length) {
+    broadcastSSE('incoming', { fn: 'adopt', args: [{ lights: lightsUpdate, source }] });
+  }
+  logEvent(`${source}: ${routine.name} (${Object.keys(lightsUpdate).length} lights, cameras ${armed ? 'armed' : 'disarmed'})`);
+  return { ok: true, routine: routine.id, name: routine.name, updated: Object.keys(lightsUpdate).length, armed };
+}
+
 function getQuickShortcutsManifest() {
   const lanIp = primaryLanIp();
   const rem = cameras.getRemoteAccessInfo();
@@ -1717,36 +1785,44 @@ function getQuickShortcutsManifest() {
   const lanBase = `http://${lanIp}:${PORT}`;
   const tailscaleBase = rem.tailscaleIp ? `http://${rem.tailscaleIp}:${PORT}` : '';
   const preferredBase = tailscaleBase || lanBase;
+  const k = quickKeySuffix();
+  const withKey = (list) => list.map((x) => ({ ...x, path: `${x.path}${k}` }));
   return {
     lanBase,
     tailscaleBase,
     preferredBase,
+    keyRequired: Boolean(k),
     shortcuts: {
-      all: [
+      routines: withKey(ROUTINES.map((r) => ({ id: r.id, label: `Routine: ${r.name}`, path: `/api/quick/routine/${r.id}` }))),
+      presence: withKey([
+        { label: 'Presence: Arrived Home', path: '/api/quick/presence/home' },
+        { label: 'Presence: Left Home', path: '/api/quick/presence/away' },
+      ]),
+      all: withKey([
         { label: 'All Lights Toggle', path: '/api/quick/all/toggle' },
         { label: 'All Lights ON', path: '/api/quick/all/on' },
         { label: 'All Lights OFF', path: '/api/quick/all/off' },
-      ],
-      presets: [
+      ]),
+      presets: withKey([
         { label: 'Living Room: Movie Glow', path: '/api/quick/preset/movie' },
         { label: 'Living Room: Cozy 2400K', path: '/api/quick/preset/cozy' },
         { label: 'Living Room: Bright 100%', path: '/api/quick/preset/bright' },
-      ],
-      cameras: [
+      ]),
+      cameras: withKey([
         { label: 'Arm Cameras', path: '/api/quick/cameras/arm' },
         { label: 'Disarm Cameras', path: '/api/quick/cameras/disarm' },
         { label: 'Toggle Camera Arming', path: '/api/quick/cameras/toggle' },
-      ],
-      scenes: (plan.scenes || []).slice(0, 8).map((s) => ({
+      ]),
+      scenes: withKey((plan.scenes || []).slice(0, 8).map((s) => ({
         id: s.id,
         label: `Scene: ${s.name}`,
         path: `/api/quick/scene/${encodeURIComponent(s.id)}`,
-      })),
-      rooms: (plan.rooms || []).filter((r) => (plan.lights || []).some((l) => !l.disabled && l.room === r.id)).slice(0, 8).map((r) => ({
+      }))),
+      rooms: withKey((plan.rooms || []).filter((r) => (plan.lights || []).some((l) => !l.disabled && l.room === r.id)).slice(0, 8).map((r) => ({
         id: r.id,
         label: `Toggle ${r.name}`,
         path: `/api/quick/room/${encodeURIComponent(r.id)}/toggle`,
-      })),
+      }))),
     },
   };
 }
@@ -2320,6 +2396,21 @@ async function handleBridgeMessage(msg) {
       return syncCameraPinsToPlan();
     }
 
+    case 'routines.list':
+      return { routines: ROUTINES };
+
+    case 'routines.run':
+      return await runRoutine(String(msg.id || ''), 'Routine');
+
+    case 'quick.key': {
+      const patch = {};
+      if ('required' in msg) patch.quickKeyRequired = Boolean(msg.required);
+      if (msg.regenerate) patch.regenerateToken = true;
+      if (Object.keys(patch).length) cameras.updateGlobalSettings(patch);
+      const s = cameras.state.settings;
+      return { required: Boolean(s.quickKeyRequired), key: s.integrationToken || '', suffix: quickKeySuffix() };
+    }
+
     case 'push.info': {
       const payload = cameras.listPayload();
       const s = payload.settings || {};
@@ -2766,7 +2857,14 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Zero-Auth LAN / Tailscale Quick Webhooks for Stream Deck, iOS Shortcuts, NFC tags & Windows Hotkeys
+  // LAN / Tailscale Quick Webhooks for Stream Deck, iOS Shortcuts, NFC tags & Windows Hotkeys.
+  // Open by default; when "quickKeyRequired" is on, callers must pass ?key=<integration token>.
+  if (url.pathname.startsWith('/api/quick/') && !quickKeyOk(req, url)) {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: 'Quick hook key required (add ?key=...)' }));
+    return;
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/quick/manifest') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(getQuickShortcutsManifest(), null, 2));
@@ -2787,6 +2885,19 @@ const server = http.createServer(async (req, res) => {
     const lightsUpdate = {};
 
     try {
+      if (kind === 'routine' && targetId) {
+        const result = await runRoutine(targetId, 'Quick Webhook');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+        return;
+      }
+      if (kind === 'presence' && targetId) {
+        const arrived = /^(home|arrive|arrived|in)$/i.test(targetId);
+        const result = await runRoutine(arrived ? 'home' : 'leave', `iPhone Presence (${arrived ? 'arrived' : 'left'})`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ...result, presence: arrived ? 'home' : 'away' }));
+        return;
+      }
       if (kind === 'scene' && targetId) {
         await scheduler.executeSchedule({ name: `Webhook Scene (${targetId})`, action: 'scene', targetId });
         res.writeHead(200, { 'Content-Type': 'application/json' });

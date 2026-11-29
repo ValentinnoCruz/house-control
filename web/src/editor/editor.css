@@ -736,3 +736,60 @@ html.touch-ui .furn-swatch {
 
 
 
+
+/* ---------- Sidebar search ---------- */
+.side-search {
+  position: sticky;
+  top: -10px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: -10px -10px 8px;
+  padding: 10px 12px 8px;
+  background: linear-gradient(180deg, var(--bg) 78%, transparent);
+  color: var(--faint);
+}
+.side-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e8eefc;
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+.side-search-input:focus { border-color: rgba(61, 139, 255, 0.6); background: rgba(61, 139, 255, 0.08); }
+
+/* ---------- 3D hover label ---------- */
+.preview { position: relative; overflow: hidden; }
+.preview-hover-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: rgba(8, 12, 24, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  color: #fff;
+  font-size: 11.5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.preview-hover-label[hidden] { display: none; }
+.preview-hover-label b { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+.preview-hover-label span { color: rgba(222, 230, 247, 0.6); overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- Home hub Dashboard button in the editor header ---------- */
+.bar .dash-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 900px) { .bar .dash-btn span { display: none; } }
