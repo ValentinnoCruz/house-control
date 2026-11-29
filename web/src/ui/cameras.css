@@ -140,6 +140,12 @@ html[data-cam-theme="kin-dark"] {
 .cam-back-home:hover, .cam-head-btn:hover, .cam-btn:hover { background: rgba(255, 255, 255, 0.12); }
 .cam-btn:active, .cam-head-btn:active { transform: scale(0.97); }
 .cam-btn.primary { background: var(--cam-accent, var(--accent)); border-color: rgba(255, 255, 255, 0.18); color: #fff; }
+.cam-btn.state-green { background: rgba(16, 185, 129, 0.24); border-color: #34d399; color: #a7f3d0; font-weight: 600; }
+.cam-btn.state-green:hover { background: rgba(16, 185, 129, 0.34); }
+.cam-btn.state-orange { background: rgba(245, 158, 11, 0.26); border-color: #f59e0b; color: #fde68a; font-weight: 600; }
+.cam-btn.state-orange:hover { background: rgba(245, 158, 11, 0.36); }
+.cam-btn.state-red { background: rgba(239, 68, 68, 0.22); border-color: #ef4444; color: #fecaca; font-weight: 600; }
+.cam-btn.state-red:hover { background: rgba(239, 68, 68, 0.32); }
 .cam-btn.danger, .cam-icon-btn.danger { color: #ff7b72; border-color: rgba(255, 90, 80, 0.35); }
 .cam-btn.sm { padding: 5px 10px; font-size: 12px; }
 

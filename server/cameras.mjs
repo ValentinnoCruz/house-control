@@ -414,6 +414,9 @@ export class CameraService {
         sirenActive: Boolean(siren?.active),
         lastMotionAt: st.lastMotionAt || null,
         lastPollAt: st.lastPollAt || null,
+        recordsState: st.recordsState ?? null,
+        recordsBytesWrittenMB: st.recordsBytesWrittenMB ?? 0,
+        recordsFragmentsWritten: st.recordsFragmentsWritten ?? 0,
         sd: st.sd || {
           checked: false,
           present: false,
@@ -759,6 +762,9 @@ export class CameraService {
           uptimeSec: (m.app_wall_time_seconds && m.app_boot_time_seconds) ? Math.max(0, Math.round(m.app_wall_time_seconds - m.app_boot_time_seconds)) : null,
           luma: m.isp_avelum ?? null,
           nightActive: Boolean(m.picture_night),
+          recordsState: m.records_state ?? null,
+          recordsBytesWrittenMB: m.records_bytes_written_total != null ? Math.round((m.records_bytes_written_total / (1024 * 1024)) * 10) / 10 : (prev.recordsBytesWrittenMB ?? 0),
+          recordsFragmentsWritten: m.records_fragments_written_total ?? (prev.recordsFragmentsWritten ?? 0),
           lastFrames: frames,
           lastAnalytics: analytics,
           lastPollAt: now,
@@ -1624,19 +1630,44 @@ export class CameraService {
     return { ...parsed, op, sd };
   }
 
-  parseSdClipFilename(name) {
+  parseSdClipFilename(name, remoteDateStr = '', mtimeSec = 0, splitSec = 120) {
     const clean = path.basename(String(name || ''));
-    const m3 = clean.match(/^(\d{2})-(\d{2})-(\d{2})\.mp4$/);
-    if (m3) {
-      const hh = Number(m3[1]); const mm = Number(m3[2]); const ss = Number(m3[3]);
-      return { normalized: `${m3[1]}-${m3[2]}-${m3[3]}.mp4`, startSec: hh * 3600 + mm * 60 + ss };
+    const m = clean.match(/^(\d{2})-(\d{2})(?:-(\d{2}))?(?:-[a-z0-9_]+)?\.mp4$/i);
+    if (!m) return null;
+    const hh = Number(m[1]);
+    const mm = Number(m[2]);
+    const ss = Number(m[3] || 0);
+    const rawNormalized = `${m[1]}-${m[2]}-${String(ss).padStart(2, '0')}.mp4`;
+    const rawStartSec = hh * 3600 + mm * 60 + ss;
+
+    // Auto-handle Majestic UTC filenames (e.g., 21-36-01-cam0.mp4 during 13:36 PST)
+    // by checking whether the filename timestamp matches local time or UTC time against mtimeSec!
+    if (/^\d{4}-\d{2}-\d{2}$/.test(remoteDateStr) && Number(mtimeSec) > 1700000000) {
+      const [y, mo, d] = remoteDateStr.split('-').map(Number);
+      const localGuessMs = new Date(y, mo - 1, d, hh, mm, ss).getTime();
+      const utcGuessMs = Date.UTC(y, mo - 1, d, hh, mm, ss);
+      const expectedStartMs = (Number(mtimeSec) - Math.min(splitSec, 600)) * 1000;
+      const errLocal = Math.abs(localGuessMs - expectedStartMs);
+      const errUtc = Math.abs(utcGuessMs - expectedStartMs);
+      // If UTC interpretation matches mtime far closer than local (>30 min difference), convert to local date & time!
+      if (errUtc + 1800 * 1000 < errLocal) {
+        const dt = new Date(utcGuessMs);
+        const localDate = formatDateLocal(dt);
+        const lh = String(dt.getHours()).padStart(2, '0');
+        const lm = String(dt.getMinutes()).padStart(2, '0');
+        const ls = String(dt.getSeconds()).padStart(2, '0');
+        return {
+          localDate,
+          normalized: `${lh}-${lm}-${ls}.mp4`,
+          startSec: dt.getHours() * 3600 + dt.getMinutes() * 60 + dt.getSeconds(),
+        };
+      }
     }
-    const m2 = clean.match(/^(\d{2})-(\d{2})\.mp4$/);
-    if (m2) {
-      const hh = Number(m2[1]); const mm = Number(m2[2]);
-      return { normalized: `${m2[1]}-${m2[2]}-00.mp4`, startSec: hh * 3600 + mm * 60 };
-    }
-    return null;
+    return {
+      localDate: /^\d{4}-\d{2}-\d{2}$/.test(remoteDateStr) ? remoteDateStr : formatDateLocal(),
+      normalized: rawNormalized,
+      startSec: rawStartSec,
+    };
   }
 
   async getCameraSdTimeline(camId, dateStr = '') {
@@ -1653,45 +1684,58 @@ export class CameraService {
       return { cameraId: cam.id, source: 'sd', date: dateStr || formatDateLocal(), availableDates: [], segments: [], events: [], sdError: daysJson.error };
     }
 
-    const availableDates = (daysJson.days || [])
+    const remoteDates = (daysJson.days || [])
       .map((d) => String(d.name || ''))
       .filter((n) => /^\d{4}-\d{2}-\d{2}$/.test(n))
       .sort()
       .reverse();
 
-    const targetDate = (dateStr && availableDates.includes(dateStr))
-      ? dateStr
-      : (availableDates[0] || dateStr || formatDateLocal());
+    const st = this.liveStatus.get(cam.id) || {};
+    const splitSec = Math.max(60, Number(st.sd?.recordsSplitMin || 2) * 60);
+    const nowSec = Math.floor(Date.now() / 1000);
 
-    const segments = [];
-    if (targetDate && availableDates.includes(targetDate)) {
-      const dayResp = await httpRequestRaw(`http://${cam.ip}/cgi-bin/j/recordings.cgi?day=${encodeURIComponent(targetDate)}`, { headers, timeoutMs: 6000 });
-      if (dayResp.status === 200) {
-        const dayJson = JSON.parse(dayResp.body.toString('utf8'));
-        const dirPath = String(dayJson.path || `/mnt/mmcblk0p1/${targetDate}`);
-        const st = this.liveStatus.get(cam.id) || {};
-        const splitSec = Math.max(60, Number(st.sd?.recordsSplitMin || 2) * 60);
-        const nowSec = Math.floor(Date.now() / 1000);
-        for (const c of (dayJson.clips || [])) {
-          const parsed = this.parseSdClipFilename(c.name);
-          if (!parsed || Number(c.size || 0) < 4096) continue;
-          const remotePath = `${dirPath}/${c.name}`;
-          segments.push({
-            file: parsed.normalized,
-            remoteName: c.name,
-            remotePath,
-            source: 'sd',
-            startSec: parsed.startSec,
-            durationSec: splitSec,
-            sizeBytes: Number(c.size || 0),
-            isWriting: (nowSec - Number(c.mtime || 0)) < 20,
-            url: `/api/cameras/${encodeURIComponent(cam.id)}/sd/file?path=${encodeURIComponent(remotePath)}`,
-            downloadUrl: `/api/cameras/${encodeURIComponent(cam.id)}/sd/file?path=${encodeURIComponent(remotePath)}&download=1`,
-          });
-        }
-        segments.sort((a, b) => a.startSec - b.startSec);
+    // Fetch up to 3 most recent UTC day folders (or adjacent to requested dateStr) so PST evening clips never hide in tomorrow's UTC folder
+    const wantedRemote = new Set(remoteDates.slice(0, 3));
+    if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      const baseMs = new Date(`${dateStr}T12:00:00`).getTime();
+      for (const off of [-86400000, 0, 86400000]) {
+        const cand = formatDateLocal(new Date(baseMs + off));
+        if (remoteDates.includes(cand)) wantedRemote.add(cand);
       }
     }
+
+    const byLocalDate = new Map();
+    for (const rDate of wantedRemote) {
+      const dayResp = await httpRequestRaw(`http://${cam.ip}/cgi-bin/j/recordings.cgi?day=${encodeURIComponent(rDate)}`, { headers, timeoutMs: 6000 }).catch(() => null);
+      if (!dayResp || dayResp.status !== 200) continue;
+      let dayJson = {};
+      try { dayJson = JSON.parse(dayResp.body.toString('utf8')); } catch { continue; }
+      const dirPath = String(dayJson.path || `/mnt/mmcblk0p1/${rDate}`);
+      for (const c of (dayJson.clips || [])) {
+        const parsed = this.parseSdClipFilename(c.name, rDate, Number(c.mtime || 0), splitSec);
+        if (!parsed || Number(c.size || 0) < 4096) continue;
+        const remotePath = `${dirPath}/${c.name}`;
+        if (!byLocalDate.has(parsed.localDate)) byLocalDate.set(parsed.localDate, []);
+        byLocalDate.get(parsed.localDate).push({
+          file: parsed.normalized,
+          remoteName: c.name,
+          remotePath,
+          source: 'sd',
+          startSec: parsed.startSec,
+          durationSec: splitSec,
+          sizeBytes: Number(c.size || 0),
+          isWriting: (nowSec - Number(c.mtime || 0)) < 20,
+          url: `/api/cameras/${encodeURIComponent(cam.id)}/sd/file?path=${encodeURIComponent(remotePath)}`,
+          downloadUrl: `/api/cameras/${encodeURIComponent(cam.id)}/sd/file?path=${encodeURIComponent(remotePath)}&download=1`,
+        });
+      }
+    }
+
+    const availableDates = [...new Set([...byLocalDate.keys(), ...remoteDates])].sort().reverse();
+    const targetDate = (dateStr && byLocalDate.has(dateStr))
+      ? dateStr
+      : (byLocalDate.size ? [...byLocalDate.keys()].sort().reverse()[0] : (dateStr || formatDateLocal()));
+    const segments = (byLocalDate.get(targetDate) || []).sort((a, b) => a.startSec - b.startSec);
 
     const dayEvents = this.events
       .filter((e) => e.cameraId === cam.id && e.date === targetDate)
@@ -1816,16 +1860,12 @@ export class CameraService {
         .slice(0, maxDays);
 
       const nowSec = Math.floor(Date.now() / 1000);
-      for (const dateStr of targetDates) {
-        if (synced >= maxClips || this.shuttingDown) break;
-        const dayResp = await httpRequestRaw(`http://${cam.ip}/cgi-bin/j/recordings.cgi?day=${encodeURIComponent(dateStr)}`, { headers, timeoutMs: 6000 });
-        if (dayResp.status !== 200) continue;
-        const dayJson = JSON.parse(dayResp.body.toString('utf8'));
-        const remoteDir = String(dayJson.path || `/mnt/mmcblk0p1/${dateStr}`);
-        const localDir = path.join(this.dirs.recordings, cam.id, dateStr);
+      const splitSec = Math.max(60, Number(st.sd?.recordsSplitMin || 2) * 60);
+      const localIndexCache = new Map();
+      const getLocalIndex = (localDate) => {
+        if (localIndexCache.has(localDate)) return localIndexCache.get(localDate);
+        const localDir = path.join(this.dirs.recordings, cam.id, localDate);
         fs.mkdirSync(localDir, { recursive: true });
-
-        // Index existing local segment start seconds so we ONLY pull true PC-off / router-outage gaps!
         const existingSecs = [];
         const existingNames = new Set();
         for (const f of fs.readdirSync(localDir)) {
@@ -1834,25 +1874,37 @@ export class CameraService {
           const [hh, mm, ss] = f.slice(0, 8).split('-').map(Number);
           existingSecs.push(hh * 3600 + mm * 60 + ss);
         }
+        const entry = { localDir, existingSecs, existingNames };
+        localIndexCache.set(localDate, entry);
+        return entry;
+      };
+
+      for (const dateStr of targetDates) {
+        if (synced >= maxClips || this.shuttingDown) break;
+        const dayResp = await httpRequestRaw(`http://${cam.ip}/cgi-bin/j/recordings.cgi?day=${encodeURIComponent(dateStr)}`, { headers, timeoutMs: 6000 });
+        if (dayResp.status !== 200) continue;
+        const dayJson = JSON.parse(dayResp.body.toString('utf8'));
+        const remoteDir = String(dayJson.path || `/mnt/mmcblk0p1/${dateStr}`);
 
         const clips = (dayJson.clips || []).sort((a, b) => Number(a.mtime || 0) - Number(b.mtime || 0));
         for (const c of clips) {
           if (synced >= maxClips || this.shuttingDown) break;
-          const parsed = this.parseSdClipFilename(c.name);
+          const parsed = this.parseSdClipFilename(c.name, dateStr, Number(c.mtime || 0), splitSec);
           if (!parsed) continue;
           checked++;
           // Skip actively-writing file or tiny corrupt placeholder
           if ((nowSec - Number(c.mtime || 0)) < 25 || Number(c.size || 0) < 4096) { skipped++; continue; }
-          if (existingNames.has(parsed.normalized)) { skipped++; continue; }
+          const idx = getLocalIndex(parsed.localDate);
+          if (idx.existingNames.has(parsed.normalized)) { skipped++; continue; }
           // Skip if PC NVR already recorded a segment within 45s of this timestamp
-          const alreadyCovered = existingSecs.some((s) => Math.abs(s - parsed.startSec) <= 45);
+          const alreadyCovered = idx.existingSecs.some((s) => Math.abs(s - parsed.startSec) <= 45);
           if (alreadyCovered) { skipped++; continue; }
 
-          const destPath = path.join(localDir, parsed.normalized);
+          const destPath = path.join(idx.localDir, parsed.normalized);
           try {
             await this.downloadCameraSdToFile(cam, `${remoteDir}/${c.name}`, destPath);
-            existingNames.add(parsed.normalized);
-            existingSecs.push(parsed.startSec);
+            idx.existingNames.add(parsed.normalized);
+            idx.existingSecs.push(parsed.startSec);
             synced++;
           } catch { /* retry next pass */ }
         }
